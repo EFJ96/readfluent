@@ -1,0 +1,14 @@
+{
+  "name": "readfluent",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-11",
+  "workers_dev": false,
+  "keep_vars": true,
+  "d1_databases": [
+    {
+      "binding": "RF_LIBRARY_DB",
+      "database_name": "readfluent",
+      "database_id": "a36ed83c-a75a-4b1b-9f30-8ec149368937"
+    }
+  ]
+}
