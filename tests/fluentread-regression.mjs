@@ -288,3 +288,47 @@ assert.equal(voiceNode.playbackRate.value,1.2*tone('I am scared.').rate)
 assert.equal(voiceNode.envelope.gain.steps.length,3)
 assert.equal(voiceNode.playbackRate.steps.length,2)
 console.log('Passed: expressive speech, negation, context, intensity, speed and gain envelopes')
+
+const progress={}
+vm.createContext(progress)
+vm.runInContext(piece('function readingForecast','function showInsights')+piece('function expressionBounds','function expressionPicker'),progress)
+assert.equal(progress.readingForecast(55,8,10,15),null)
+assert.equal(progress.readingForecast(200,2,10,15),null)
+assert.equal(progress.readingForecast(600,5,20,10).days,4)
+const monday=new Date(2026,11,7,13)
+const weekData=progress.weeklyTotals({'2026-12-06':400,'2026-12-07':120,'2026-12-08':200},[{at:+monday-100},{at:+monday-86400000}],monday)
+assert.equal(weekData.minutes,2)
+assert.equal(weekData.active,1)
+assert.equal(weekData.reps,1)
+assert.equal(progress.contextualGloss('took off','The plane took off.'),'Decolou.')
+assert.match(progress.contextualGloss('took off','He took off his hat.'),/Tirou/)
+assert.match(progress.contextualGloss('took off','He took off his hat on the plane.'),/ou/)
+assert.equal(progress.expressionBounds([...('I put up with that').matchAll(/\w+/g)],2).join(','),'1,3')
+console.log('Passed: weekly rollover, reading estimates, phrasal verbs and ambiguous contexts')
+
+{
+ const element=(tag,cls='',text='')=>({tag,cls,text,children:[],append(...nodes){this.children.push(...nodes)},replaceChildren(...nodes){this.children=nodes},focus(){},setAttribute(){},classList:{add(){}}})
+ const cards=Object.fromEntries(['a','b','c'].map(id=>[id,{id,term:id,context:'example '+id,language:'en',target:'pt',meaning:'translation',updated:1}]))
+ let view=[],heard=[],ended=false
+ const game={state:{recall:{cards,reviews:{}},autoPronounce:true},crypto,sessionUID:'test',LANG:{en:'English',pt:'Português'},make:element,
+ button:(text,click,cls)=>({...element('button',cls,text),click}),dueRecallCards:()=>Object.values(cards).filter(c=>!c.done),
+ showStudy:(...args)=>view=args,speak:t=>heard.push(t),studyData:()=>game.state.recall,stopSpeech(){},nextReview:()=>({due:Date.now()+10000}),reviewDelay:()=>'',withStudyRating:c=>({...c,done:true}),save(){},refreshRecallCount(){},paintWords(){},scheduleShelfRefresh(){},recallHome(){ended=true}}
+ vm.createContext(game)
+ vm.runInContext(piece('function reviewCards','studyDialog.addEventListener')+piece('function practiceMissed','function showInsights'),game)
+ game.reviewCards()
+ for(const score of [0,2,3]){
+   view[3].children[0].click()
+   view[4].children[score].click()
+ }
+ assert.equal(heard.join(','),'a,b,c')
+ assert.equal(view[0],'Rodada concluída')
+ const before=JSON.stringify(game.state)
+ assert.equal(Object.values(game.state.recall.reviews).at(-1).combo,2)
+ view[1].children.find(c=>c.text.startsWith('Treinar erros')).click()
+ assert.equal(view[0],'Treino livre')
+ view[2].click()
+ view[4].click()
+ assert(ended)
+ assert.equal(JSON.stringify(game.state),before)
+ console.log('Passed: auto speech, combo, missed-card practice without XP or schedule changes')
+}
