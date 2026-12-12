@@ -69,7 +69,7 @@ assert.equal(ctx.mergeLibraryContent({books:[first],deletedBooks:{B:1}},{books:[
 assert.equal(ctx.mergeLibraryPositions({pages:{A:1},changed:{A:5}},{pages:{A:14},changed:{A:30}},null,[first]).pages.A,14)
 assert.equal(ctx.mergeLibraryPositions({pages:{A:4},changed:{A:31}},{pages:{A:14},changed:{A:30}},null,[first]).pages.A,4)
 assert.equal(ctx.nextReview({},0,0).due,60000)
-assert.equal(ctx.nextReview({},3,0).due,345600000)
+assert.equal(ctx.nextReview({},3,0).due,8*86400000)
 console.log('Passed: D1 upload, restore, conflict, history, incomplete upload, account isolation, concurrent books, deletion, page order, reviews')
 
 
@@ -166,3 +166,37 @@ assert.equal((await ctx.cloudContent(otherBrowser)).books.length,4)
 assert.equal(otherBrowser.position.pages.A,24)
 assert.equal(otherBrowser.position.pages.B,1)
 console.log('Passed: two device edits, stale write rejected, merged and downloaded on cold start')
+
+const reading={state:{segment:'paragraph'},LOCALE:{en:'en-US'}}
+vm.createContext(reading)
+vm.runInContext(piece('function joinSentenceTitles','function splitText')+piece('function splitText','function xml')+piece('function sentenceAt','function openSentenceSaver')+piece('function letters','function setSpot')+piece('const wordPattern=','function paintWords')+piece('function scanVocabulary','function bookMap'),reading)
+const sampleBook={lang:'en',page:5,physical:[{paragraphs:['Hello. Next sentence. Hello.']}]}
+const spot=reading.spotFor(sampleBook,[{en:'Hello. Next sentence.'}],0,9)
+assert.equal(spot.start,7)
+reading.state.segment='sentence'
+assert.equal(reading.spotLocation(sampleBook,[{en:'Hello.'},{en:'Next sentence.'}],spot).row,1)
+const levels=new Map([['en:hello',{status:'learned'}],['en:next',{status:'studying'}]])
+const stats2=reading.scanVocabulary(sampleBook,levels)
+assert.equal(stats2.known,2);assert.equal(stats2.unique,3);assert.equal(stats2.totals.unmarked,1)
+const here={pages:{A:5},spots:{A:spot},changed:{A:555}}
+const there={pages:{A:5},changed:{A:111}}
+assert.equal(ctx.mergeLibraryPositions(here,there,null,[first]).spots.A.start,7)
+assert.equal(ctx.mergeLibraryPositions(here,{pages:{A:6},changed:{A:600}},null,[first]).spots.A,undefined)
+assert.equal(ctx.mergeLexicon({'en:a':{updated:4}},{'en:a':{updated:5}})['en:a'].updated,5)
+const day=86400000,firstReview=ctx.nextReview({},2,0)
+assert.equal(firstReview.due,2*day)
+assert.equal(firstReview.memory.stability,2.3065)
+assert.equal(ctx.nextReview({},1,0).due,600000)
+assert(ctx.nextReview(firstReview,3,3*day).interval>ctx.nextReview(firstReview,2,3*day).interval)
+assert(ctx.nextReview(firstReview,0,3*day).memory.stability<firstReview.memory.stability)
+assert.equal(ctx.nextReview(firstReview,0,3*day).memory.lapses,1)
+let mem={}
+for(let i=0;i<500;i++){mem=ctx.nextReview(mem,(i*23)%4,mem.due??0);assert(Number.isFinite(mem.due));assert(mem.memory.difficulty>=1&&mem.memory.difficulty<=10)}
+const fields={articleTitle:{value:'A story'},articleBody:{value:'A sunny morning.'},articleSource:{value:'News'},importStatus:{}}
+const importCtx={File,$:id=>fields[id]}
+vm.createContext(importCtx)
+vm.runInContext(piece('function pastedArticle',"$('import').onclick"),importCtx)
+assert.equal(await importCtx.pastedArticle().file.text(),'A sunny morning.')
+fields.articleBody.value='https://example.org/article'
+assert.equal(importCtx.pastedArticle(),null)
+console.log('Passed: vocabulary, sentence anchors, FSRS stability, 500 grades, articles and URL-only warning')
