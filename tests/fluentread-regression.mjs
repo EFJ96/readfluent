@@ -223,3 +223,47 @@ assert(!reading.sourceMatches(samplePdf,{physical:[{lines:['First page.']},{line
 assert(!reading.sourceMatches(samplePdf,{blocks:samplePdf.physical}))
 assert(!reading.sourceMatches({blocks:[{}]},{blocks:[{}]}))
 console.log('Passed: linking originals rejects different text, layout and blank books')
+
+// Two clients start on the same revision. Force the failed write to reconcile.
+const start=(await call('/api/library')).data
+const checkpoint=()=>db.prepare("SELECT * FROM library_daily WHERE account='owner' ORDER BY day DESC LIMIT 1").get()
+assert.equal(checkpoint().revision,start.revision)
+db.exec("UPDATE library_daily SET day='2025-01-01' WHERE account='owner'")
+const desktop={...start.position,pages:{...start.position.pages,A:21},changed:{...start.position.changed,A:8000},spots:{A:{page:21,offset:55}}}
+const phone={...start.position,pages:{...start.position.pages,B:7},changed:{...start.position.changed,B:9000},spots:{...start.position.spots,B:{page:7,offset:88}}}
+const clients=[desktop,phone]
+const replies=await Promise.all(clients.map(p=>save(start.revision,p,{hash:start.hash})))
+assert.deepEqual(replies.map(r=>r.status).sort(),[200,409])
+const lost=replies.findIndex(r=>r.status===409),latest=replies[lost].data
+assert.equal(checkpoint().position,JSON.stringify(latest.position))
+const retry=ctx.mergeLibraryPositions(clients[lost],latest.position,start.position,combined.books)
+assert.equal(retry.pages.A,21)
+assert.equal(retry.pages.B,7)
+assert.equal(retry.spots.A.offset,55)
+assert.equal(retry.spots.B.offset,88)
+assert.equal((await save(latest.revision,retry,{hash:start.hash})).status,200)
+assert.equal(checkpoint().revision,start.revision+2)
+const past=(await call('/api/history')).data
+assert.equal(past.filter(r=>r.revision===start.revision).length,1)
+assert.equal(past.find(r=>r.day==='2025-01-01').position.pages.A,start.position.pages.A)
+assert.equal((await ctx.cloudContent(past.find(r=>r.day))).books.length,4)
+const skew={...desktop,changed:{...desktop.changed,A:1},pages:{A:3,B:2},spots:{}}
+for(const [a,b] of [[skew,desktop],[desktop,skew]])assert.equal(ctx.mergeLibraryPositions(a,b,desktop,[first]).pages.A,3)
+console.log('Passed: concurrent clients, retry, clock skew, sentence offsets, daily rollover and recovery')
+let head=(await call('/api/library')).data
+for(let i=0;i<45;i++){
+  const edit=await save(head.revision,{...retry,pages:{...retry.pages,A:i},spots:{}},{hash:head.hash})
+  assert.equal(edit.status,200)
+  head=edit.data
+}
+const retained=(await call('/api/history')).data
+assert.equal(retained.length,41)
+const oldDay=retained.find(r=>r.day==='2025-01-01')
+assert.equal(oldDay.revision,start.revision)
+assert.equal((await ctx.cloudContent(oldDay)).books.length,4)
+const recovered=await save(head.revision,{...head.position,pages:{...head.position.pages,A:oldDay.position.pages.A}},{hash:head.hash})
+assert.equal(recovered.status,200)
+assert.equal(recovered.data.position.pages.A,24)
+assert.equal(recovered.data.position.pages.B,7)
+assert.equal((await call('/api/history')).data[0].position.pages.A,44)
+console.log('Passed: daily checkpoint after 45 writes, selective restore and undo')
