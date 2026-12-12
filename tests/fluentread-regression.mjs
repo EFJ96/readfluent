@@ -169,7 +169,7 @@ console.log('Passed: two device edits, stale write rejected, merged and download
 
 const reading={state:{segment:'paragraph'},LOCALE:{en:'en-US'}}
 vm.createContext(reading)
-vm.runInContext(piece('function joinSentenceTitles','function splitText')+piece('function splitText','function xml')+piece('function sentenceAt','function openSentenceSaver')+piece('function letters','function setSpot')+piece('const wordPattern=','function paintWords')+piece('function scanVocabulary','function bookMap'),reading)
+vm.runInContext(piece('function joinSentenceTitles','function splitText')+piece('function splitText','function xml')+piece('function sentenceWindow','function openSentenceSaver')+piece('function letters','function setSpot')+piece('const wordPattern=','function paintWords')+piece('function scanVocabulary','function bookMap'),reading)
 const sampleBook={lang:'en',page:5,physical:[{paragraphs:['Hello. Next sentence. Hello.']}]}
 const spot=reading.spotFor(sampleBook,[{en:'Hello. Next sentence.'}],0,9)
 assert.equal(spot.start,7)
@@ -200,3 +200,18 @@ assert.equal(await importCtx.pastedArticle().file.text(),'A sunny morning.')
 fields.articleBody.value='https://example.org/article'
 assert.equal(importCtx.pastedArticle(),null)
 console.log('Passed: vocabulary, sentence anchors, FSRS stability, 500 grades, articles and URL-only warning')
+
+const spaced='  Same    sentence.\n Same     sentence.\n Third sentence.'
+const repeated=reading.spotFor(sampleBook,[{en:spaced}],0,spaced.lastIndexOf('sentence.')-9)
+assert.equal(repeated.start,spaced.lastIndexOf('Same'))
+assert.equal(reading.sentenceWindow(spaced,'en',spaced.indexOf('Third')).start,spaced.indexOf('Third'))
+vm.runInContext(piece('async function auditCloud','function backupMenu'),ctx)
+ctx.state={books:combined.books};ctx.pending=null;ctx.sending=false
+const summary=await ctx.auditCloud(()=>{})
+assert(summary.includes('Posições registradas: 4 de 4'))
+assert(summary.includes('Originais verificados: 1 de 4'))
+const cached=ctx.cloudContent
+ctx.cloudContent=async meta=>{const value=await cached(meta);value.books.find(b=>b.original).original.size++;return value}
+await assert.rejects(ctx.auditCloud(()=>{}),/Tamanho/)
+ctx.cloudContent=cached
+console.log('Passed: PDF spacing, repeated sentences and remote original verification')
