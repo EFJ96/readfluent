@@ -267,3 +267,24 @@ assert.equal(recovered.data.position.pages.A,24)
 assert.equal(recovered.data.position.pages.B,7)
 assert.equal((await call('/api/history')).data[0].position.pages.A,44)
 console.log('Passed: daily checkpoint after 45 writes, selective restore and undo')
+const drama={state:{},activeSpeechKey:null,sentenceWindows:(text)=>[{sentence:text,start:0}]}
+vm.createContext(drama)
+vm.runInContext(piece('function sceneTone','function stopNeural'),drama)
+const tone=drama.sceneTone
+for(const [line,label] of [['I am terrified.','Medo'],['How dare you!','Raiva'],['We did it!','Alegria'],['He sobbed.','Tristeza'],['Footsteps in the darkness.','Suspense'],['Chapter 12',''],['It was Tuesday.',''],['I am not afraid.','']]){
+ assert.equal(tone(line).label,label)
+ assert.equal(tone(line,'','off').rate,1)
+}
+assert.equal(tone('“Really?”','She laughed with joy.').label,'Alegria')
+assert.equal(tone('“I am not afraid!”','He was scared.').label,'')
+assert.equal(tone('“I am furious!”','She smiled.').label,'Raiva')
+assert(tone('I am terrified.','','strong').rate<tone('I am terrified.').rate)
+const ramp=()=>({steps:[],setValueAtTime(v,t){this.steps.push([v,t])},linearRampToValueAtTime(v,t){this.steps.push([v,t])}})
+const output={currentTime:5,destination:{},createGain:()=>({gain:ramp(),connect(){}})}
+const voiceNode={buffer:{duration:2},playbackRate:ramp(),connect(){}}
+const begins=drama.shapeAudio(output,voiceNode,tone('I am scared.'),1.2)
+assert(begins>5)
+assert.equal(voiceNode.playbackRate.value,1.2*tone('I am scared.').rate)
+assert.equal(voiceNode.envelope.gain.steps.length,3)
+assert.equal(voiceNode.playbackRate.steps.length,2)
+console.log('Passed: expressive speech, negation, context, intensity, speed and gain envelopes')
