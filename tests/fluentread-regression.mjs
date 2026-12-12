@@ -1,0 +1,168 @@
+// Run from repo root with Node 24: node tests/fluentread-regression.mjs
+// Isolated in-memory SQLite and voice mocks. No network or production credentials.
+import fs from 'node:fs'
+import vm from 'node:vm'
+import assert from 'node:assert/strict'
+import {DatabaseSync} from 'node:sqlite'
+const src=fs.readFileSync(process.argv[2]||'src/index.js','utf8')
+const html=JSON.parse(src.split('\n')[4].trim().slice(15,-1))
+const js=html.split('<script>')[1].split('</script>')[0]
+new vm.Script(js)
+const db=new DatabaseSync(':memory:')
+db.exec(`CREATE TABLE library(account TEXT PRIMARY KEY, revision INTEGER NOT NULL, content_hash TEXT NOT NULL, position TEXT NOT NULL);
+CREATE TABLE library_content(account TEXT NOT NULL,content_hash TEXT NOT NULL,chunk_number INTEGER NOT NULL,data BLOB NOT NULL,PRIMARY KEY(account,content_hash,chunk_number));
+CREATE TABLE library_history(account TEXT,revision INTEGER,content_hash TEXT,position TEXT);
+CREATE TRIGGER retain_library_revision AFTER UPDATE ON library BEGIN INSERT INTO library_history(account,revision,content_hash,position) VALUES(OLD.account,OLD.revision,OLD.content_hash,OLD.position);END;`)
+const table={prepare(sql){return {bind(...args){
+  const stmt=db.prepare(sql)
+  return {first:()=>stmt.get(...args),run:()=>stmt.run(...args),all:()=>({results:stmt.all(...args)})}
+}}} ,batch:queries=>queries.map(q=>q.all())}
+const ctx={URL,TextEncoder,TextDecoder,console,crypto,Response,Request,Blob,db,atob}
+vm.createContext(ctx)
+vm.runInContext(src.slice(0,src.indexOf('export {')),ctx)
+const origin='https://readfluent.eduardofacioli.com.br'
+const archive=new Map(),ARCHIVE={put:async(k,v)=>archive.set(k,v),get:async k=>archive.has(k)?new Response(archive.get(k)):null,head:async k=>archive.has(k)}
+let owner='owner'
+async function call(path,opts={}){
+  const res=await ctx.api(new Request(origin+path,{...opts,headers:{Origin:origin,'Content-Type':'application/json'}}),{DB:table,APP_ORIGIN:origin,ARCHIVE},owner)
+  return {status:res.status,data:await res.json()}
+}
+const piece=(a,b)=>js.slice(js.indexOf(a),js.indexOf(b,js.indexOf(a)))
+ctx.requestJSON=async(...args)=>{const r=await call(...args);assert.equal(r.status,200);return r}
+vm.runInContext('let committed={revision:0},baseSnapshot=null;'+piece('const knownParts=', 'async function applyCommitted')+piece('async function hashContent','async function reconcileTranslationConflict')+piece('function nextReview','const allRecallCards'),ctx)
+ctx.sessionUID='test';ctx.account='owner';ctx.navigator={onLine:true};ctx.btoa=btoa
+const stored=new Map()
+ctx.transact=async(mode,operation)=>operation({put:r=>stored.set(r.key,r),get:key=>stored.get(key)})
+vm.runInContext(piece('async function archiveOriginal','function shelfBookDetails'),ctx)
+const original=await ctx.archiveOriginal(new Blob(['abc'.repeat(56000)]))
+assert.equal(original.parts.length,2)
+const first={id:'A',original,page:0,title:'Um',rows:[],physical:[{lines:['a'.repeat(190000),'Título 𠮷'],paragraphs:['test']}],marks:[1],cover:'abc',cache:{}}
+const second={id:'B',title:'Dois',marks:[],rows:[]}
+const data={books:[first,second],voices:{}}
+const position={pages:{A:14,B:2},active:'A',changed:{A:1000,B:1200}}
+const draft={content:JSON.stringify(data),position,revision:0}
+const cloud=await ctx.prepareCloud(draft)
+const save=(revision,position,content)=>call('/api/library',{method:'PUT',body:JSON.stringify({revision,position,...content})})
+const result=await save(0,position,cloud)
+assert.equal(result.status,200)
+assert.deepEqual(JSON.parse(JSON.stringify(await ctx.cloudContent(result.data))),JSON.parse(JSON.stringify(data)))
+stored.clear()
+let restored=''
+for(const hash of original.parts)restored+=atob((await ctx.readVerified(hash)).fragment)
+assert.equal(restored,'abc'.repeat(56000))
+const meta=(await call('/api/library')).data
+assert.equal(meta.position.pages.A,14)
+assert.equal((await save(1,{...position,pages:{A:17,B:2}},{hash:meta.hash})).status,200)
+assert.equal((await save(1,position,cloud)).status,409)
+assert.equal((await call('/api/history')).data[0].position.pages.A,14)
+const bad=JSON.stringify({format:'fluentread/2',settings:['a'.repeat(64)],parts:[]})
+assert.equal((await save(2,position,{content:bad,hash:await ctx.hashContent(bad)})).status,422)
+assert.equal((await call('/api/library')).data.revision,2)
+owner='other'
+assert.equal((await call('/api/content?hash='+cloud.hash)).status,404)
+assert.equal((await call('/api/library')).data.revision,0)
+assert.equal((await call('/api/history')).data.length,0)
+assert.equal((await save(0,position,cloud)).status,422)
+const merged=ctx.mergeLibraryContent({books:[first]},{books:[second]},data)
+assert.equal(merged.books.length,2)
+assert.equal(ctx.mergeLibraryContent({books:[first],deletedBooks:{B:1}},{books:[second]},data).books.length,1)
+assert.equal(ctx.mergeLibraryPositions({pages:{A:1},changed:{A:5}},{pages:{A:14},changed:{A:30}},null,[first]).pages.A,14)
+assert.equal(ctx.mergeLibraryPositions({pages:{A:4},changed:{A:31}},{pages:{A:14},changed:{A:30}},null,[first]).pages.A,4)
+assert.equal(ctx.nextReview({},0,0).due,60000)
+assert.equal(ctx.nextReview({},3,0).due,345600000)
+console.log('Passed: D1 upload, restore, conflict, history, incomplete upload, account isolation, concurrent books, deletion, page order, reviews')
+
+
+
+owner='owner'
+assert.equal(db.prepare('select count(*) n from library_daily').get().n,1)
+assert(archive.has('v1/owner/content/'+original.parts[0]))
+assert(archive.has('v1/owner/content/'+cloud.hash))
+assert(archive.has('v1/owner/revisions/0000000000000002.json'))
+db.prepare("delete from library_content where content_hash=?").run(original.parts[0])
+assert.equal((await call('/api/content?hash='+original.parts[0])).status,200)
+const processing=async body=>(await call('/api/process',{method:'PUT',body:JSON.stringify(body)})).data
+assert.equal((await processing({text:'Teste'})).blocks[0].lines[0],'Teste')
+assert.equal((await processing({pages:[[{str:'Teste PDF'}]]})).physical[0].lines[0],'Teste PDF')
+console.log('Passed: cloud processing, D1 daily, R2 mirror and recovery')
+
+Object.assign(ctx,{CompressionStream,DecompressionStream,structuredClone})
+vm.runInContext(piece('async function backupKey','let backupRunning'),ctx)
+const pack=await ctx.collectBackup((await call('/api/library')).data,()=>{})
+const password='0123456789!'
+const file=await ctx.encodeBackup(pack,password)
+await assert.rejects(ctx.decodeBackup(file,'wrong'))
+const damaged=new Uint8Array(await file.arrayBuffer());damaged[damaged.length-1]^=1
+await assert.rejects(ctx.decodeBackup(new Blob([damaged]),password))
+const read=await ctx.decodeBackup(file,password)
+const plan=ctx.planRestore(read,{content:'{"books":[]}',position:{pages:{},active:''}})
+assert.equal(plan.added,2)
+assert.equal(plan.position.pages.A,17)
+assert.equal(ctx.planRestore(read,{content:JSON.stringify(data),position}).position.pages.A,14)
+db.exec('DELETE FROM library; DELETE FROM library_content; DELETE FROM library_history; DELETE FROM library_daily;')
+archive.clear();stored.clear()
+vm.runInContext('knownParts.clear()',ctx)
+await ctx.uploadBackupFiles(read.files)
+const restoredCloud=await ctx.prepareCloud({content:JSON.stringify(plan.library),position:plan.position,revision:0})
+const savedCopy=await save(0,plan.position,restoredCloud)
+assert.equal(savedCopy.status,200)
+assert.equal((await ctx.cloudContent(savedCopy.data)).books.length,2)
+assert.equal(savedCopy.data.position.pages.A,17)
+console.log('Backup tested: wrong password, corruption, merge, empty DB reimport and page 17')
+
+const ui={readSpeed:{},readThrough:{setAttribute(){}},sentences:{querySelectorAll(){return lines[b.page].map(x=>({dataset:{speechKey:x}}))}},next:{click(){b.page++},get disabled(){return b.page===1}}}
+const b={id:'book',page:0}
+const lines=[['Chapter 1','Next line'],['Last line']].map((arr,p)=>arr.map((s,i)=>JSON.stringify([b.id,p,'sentence',i,'en',s])))
+const spoken=[]
+const ctx2={state:{segment:'sentence'},book:()=>b,$:id=>ui[id],notice:()=>{},speechRequest:0,playback:false,paused:false,activeSpeechKey:null,stopSpeech(){ctx2.speechRequest++},finishSpeech(){ctx2.activeSpeechKey=null},speak(text,lang,key,keep){assert.equal(keep,true);ctx2.activeSpeechKey=key;spoken.push(ctx2.englishChapter(text));ctx2.speechRequest++}}
+vm.createContext(ctx2)
+vm.runInContext(piece('let continuousBook=', 'function toggleSpeech')+piece('function englishChapter','async function speak('),ctx2)
+ui.readThrough.onclick()
+ctx2.trackEnded(0)
+assert.equal(spoken.length,1)
+ctx2.trackEnded(1)
+ctx2.trackEnded(2)
+assert.equal(b.page,1)
+ctx2.trackEnded(3)
+assert.deepEqual(spoken,['Chapter one','Next line','Last line'])
+console.log('Passed: chapter, stale callback, sequential narration, page turn, end of book')
+
+
+
+const ctx3={state:{insights:{days:{'2026-12-10':120,'2026-12-11':600}},recall:{reviews:{abc:{at:new Date(2026,11,11,13).getTime(),xp:90}}}}}
+vm.createContext(ctx3)
+vm.runInContext(piece('function dailyStats','function goalMeter')+piece('function expressionBounds','function expressionPicker')+piece('function voiceChunks','function neuralError'),ctx3)
+const stats=ctx3.dailyStats(new Date(2026,11,11,15))
+assert.equal(stats.xp,102);assert.equal(stats.level,2);assert.equal(stats.minutes,10);assert.equal(stats.reps,1);assert.equal(stats.week.length,7)
+assert.equal(ctx3.expressionBounds([...('all of a sudden I woke up').matchAll(/\w+/g)],2).join(','),'0,3')
+assert.equal(ctx3.expressionBounds([...('all of a sudden I woke up').matchAll(/\w+/g)],6).join(','),'5,6')
+assert(ctx3.voiceChunks('word '.repeat(140)).every(s=>s.length<=180))
+for(const size of [192,512]){
+ const icon=await ctx.index_default.fetch(new Request(origin+'/app-'+size+'.png'),{})
+ const bytes=new DataView(await icon.arrayBuffer());assert.equal(bytes.getUint32(16),size);assert.equal(bytes.getUint32(20),size)
+}
+const manifest=await (await ctx.index_default.fetch(new Request(origin+'/manifest.json'),{})).json()
+assert.equal(manifest.icons.length,2)
+console.log('Passed: XP, levels, local days, expressions, neural chunks, PNG and web app manifest')
+
+const baseMeta=(await call('/api/library')).data
+const deviceA=await ctx.cloudContent(baseMeta),deviceB=await ctx.cloudContent(baseMeta)
+deviceA.books.push({id:'C',title:'Device A',marks:[],rows:[]})
+deviceB.books.push({id:'D',title:'Device B',marks:[],rows:[]})
+const aPos={active:'A',pages:{...baseMeta.position.pages,A:24,C:0},changed:{...baseMeta.position.changed,A:5010,C:5011}}
+const bPos={active:'B',pages:{...baseMeta.position.pages,B:1,D:0},changed:{...baseMeta.position.changed,B:5050,D:5060}}
+const bundle=(payload)=>ctx.prepareCloud({content:JSON.stringify(payload),revision:baseMeta.revision})
+const [aDoc,bDoc]=await Promise.all([bundle(deviceA),bundle(deviceB)])
+assert.equal((await save(baseMeta.revision,aPos,aDoc)).status,200)
+const stale=await save(baseMeta.revision,bPos,bDoc)
+assert.equal(stale.status,409)
+const combined=ctx.mergeLibraryContent(deviceB,await ctx.cloudContent(stale.data),await ctx.cloudContent(baseMeta))
+const combinedPosition=ctx.mergeLibraryPositions(bPos,stale.data.position,baseMeta.position,combined.books)
+assert.equal((await save(stale.data.revision,combinedPosition,await bundle(combined))).status,200)
+stored.clear()
+vm.runInContext('knownParts.clear()',ctx)
+const otherBrowser=(await call('/api/library')).data
+assert.equal((await ctx.cloudContent(otherBrowser)).books.length,4)
+assert.equal(otherBrowser.position.pages.A,24)
+assert.equal(otherBrowser.position.pages.B,1)
+console.log('Passed: two device edits, stale write rejected, merged and downloaded on cold start')
