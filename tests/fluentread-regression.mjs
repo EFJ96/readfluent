@@ -332,3 +332,11 @@ console.log('Passed: weekly rollover, reading estimates, phrasal verbs and ambig
  assert.equal(JSON.stringify(game.state),before)
  console.log('Passed: auto speech, combo, missed-card practice without XP or schedule changes')
 }
+vm.runInContext(piece('function countsAsReading','let readingPage='),progress)
+assert(!progress.countsAsReading(true,null,'neural',false,false))
+assert(!progress.countsAsReading(false,null,'neural',false,false))
+assert(!progress.countsAsReading(true,null,null,false,false))
+assert(progress.countsAsReading(true,'source','neural',false,false))
+assert(!progress.countsAsReading(false,'source','neural',false,true))
+assert(progress.countsAsReading(false,null,null,false,false))
+console.log('Passed: voice settings and previews excluded from reading time')
