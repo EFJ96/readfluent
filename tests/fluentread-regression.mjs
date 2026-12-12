@@ -215,3 +215,11 @@ ctx.cloudContent=async meta=>{const value=await cached(meta);value.books.find(b=
 await assert.rejects(ctx.auditCloud(()=>{}),/Tamanho/)
 ctx.cloudContent=cached
 console.log('Passed: PDF spacing, repeated sentences and remote original verification')
+
+vm.runInContext(piece('function comparableText','async function sourceFromFile'),reading)
+const samplePdf={physical:[{lines:['First page.']},{lines:['Title 1','A short text.']}]}
+assert(reading.sourceMatches(samplePdf,{physical:[{lines:['First','page.']},{lines:['Title 1 A short text.']}]}))
+assert(!reading.sourceMatches(samplePdf,{physical:[{lines:['First page.']},{lines:['Title 2', 'A short text.']}]}))
+assert(!reading.sourceMatches(samplePdf,{blocks:samplePdf.physical}))
+assert(!reading.sourceMatches({blocks:[{}]},{blocks:[{}]}))
+console.log('Passed: linking originals rejects different text, layout and blank books')
