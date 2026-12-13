@@ -373,3 +373,31 @@ console.log('Passed: voice settings and previews excluded from reading time')
  assert.equal(reading.pdfReadingLayout({lines:['self-','centered'],paragraphs:['self-','centered']}).paragraphs[0],'self-centered')
  console.log('Passed: PDF compounds, noun continuity, preserved source, stale fragments, translation and legacy anchors')
 }
+
+{
+ vm.runInContext(piece('function translatedWordRange','function clearTranslatedHighlights'),reading)
+ const resolve=(term,en,pt,at=en.indexOf(term))=>reading.resolveGloss(term,{en,pt},'en','pt',at)
+ reading.lookupWord=async text=>text
+ const first=await resolve('warren','The building is a warren of halls.','O edifício é um labirinto de corredores.')
+ assert.equal(first.value,'labirinto')
+ assert(first.matched&&first.note.includes('tocas'))
+ assert.equal((await resolve('warren','The rabbits live in a warren.','Os coelhos vivem em uma toca.')).value,'toca')
+ assert.equal((await resolve('Warren','Warren walked in.','Warren entrou.')).value,'')
+ assert.equal((await resolve('bank','On the river bank.','Na margem do rio.')).value,'margem')
+ assert.equal((await resolve('bank','He entered the bank.','Entrou no banco.')).value,'banco')
+ assert(reading.repeatedGloss('warren',' “WARREN!” '))
+ assert(reading.repeatedGloss('hotel','Hotel'))
+ assert.equal(reading.alignedGloss('dock','O cais estava vazio.','O ⟦cais⟧ estava vazio.','pt'),'cais')
+ assert.equal(reading.alignedGloss('dock','O cais estava vazio.','O ⟦cais⟧ estava cheio.','pt'),'')
+ assert.equal(reading.alignedGloss('dock','O cais ficava no cais.','O ⟦cais⟧ ficava no cais.','pt'),'')
+ reading.lookupWord=async text=>text.includes('⟦')?'Una ⟦llave⟧ pequeña.':'Key'
+ assert.equal((await reading.resolveGloss('key',{en:'A small key.',es:'Una llave pequeña.'},'en','es',8)).value,'llave')
+ const noMatch=await resolve('key','A small key.','Uma chave pequena.')
+ assert(!noMatch.matched&&!noMatch.value)
+ console.log('Passed: contextual glosses, names, identical terms, multiple languages and ambiguous highlights')
+}
+
+assert.equal(reading.inferMissingGloss('dock','O cais estava vazio.','O ZXQTAG estava vazio.','pt'),'cais')
+assert.equal(reading.inferMissingGloss('dock','O cais estava vazio.','O ZXQTAG estava cheio.','pt'),'')
+reading.lookupWord=async text=>text==='bank'?'banco':text
+assert.equal((await reading.resolveGloss('bank',{en:'The bank near the river bank.',pt:'O banco perto da margem.'},'en','pt',24)).matched,false)
