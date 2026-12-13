@@ -401,3 +401,47 @@ assert.equal(reading.inferMissingGloss('dock','O cais estava vazio.','O ZXQTAG e
 assert.equal(reading.inferMissingGloss('dock','O cais estava vazio.','O ZXQTAG estava cheio.','pt'),'')
 reading.lookupWord=async text=>text==='bank'?'banco':text
 assert.equal((await reading.resolveGloss('bank',{en:'The bank near the river bank.',pt:'O banco perto da margem.'},'en','pt',24)).matched,false)
+
+{
+ vm.runInContext(piece('function expressionBounds','function expressionPicker'),reading)
+ const line={en:'They had been on its waiting list but had finally given up.',pt:'Eles estavam na lista de espera, mas finalmente desistiram.'}
+ const query=(term,row=line)=>reading.phraseGloss(term,row,'en','pt',row.en.indexOf(term),()=>true)
+ reading.lookupWord=async t=>{throw Error('offline')}
+ for(const term of ['waiting','list','given','up']){
+  const result=await query(term)
+  assert(result.matched)
+  assert.equal(result.text,['waiting','list'].includes(term)?'waiting list':'given up')
+  assert.equal(result.value,result.text==='waiting list'?'lista de espera':'desistiram')
+ }
+ assert.equal((await query('waiting')).alone,'esperando')
+ assert.equal(await query('waiting',{en:'I was waiting. List the names.',pt:'Eu estava esperando. Liste os nomes.'}),null)
+ assert.equal((await query('waiting',{en:'A waiting room.',pt:'Uma sala de espera.'})).value,'sala de espera')
+ assert.equal(await reading.phraseGloss('list',line,'en','pt',line.en.indexOf('list'),()=>false),null)
+ const pair={en:'A parking ticket.',pt:'Um multa de estacionamento.'}
+ reading.lookupWord=async t=>t==='parking ticket'?'multa de estacionamento':'embarcar'
+ assert.equal((await query('parking',pair)).value,'multa de estacionamento')
+ assert.equal((await query('waiting',{en:'A waiting list.',pt:'Uma relação.'})).matched,false)
+ console.log('Passed: isolated and compound glosses, offline, either word, punctuation, stale hover and new pairs')
+}
+
+{
+ const saved=[],buttons={},labels=[]
+ const stub=()=>{}
+ const make=(tag,cls,text)=>({tag,textContent:text,append(...nodes){labels.push(...nodes.map(n=>n.textContent))},after:stub,replaceChildren:stub,classList:{add:stub},add:stub})
+ Object.assign(reading,{wordLookup:null,wordSerial:0,initialized:true,sessionUID:'account',book:()=>({id:'book',page:2}),dictionaryTarget:()=>'pt',
+  closeWordPopup(){reading.wordLookup=null},wordPopup:make('div'),document:{body:make('body')},make,
+  button:(name,click)=>buttons[name]={click},studyStatusPicker:()=>make('select'),wordLevels:()=>new Map(),Option:class{},positionWordPopup:stub,refreshWordHighlight:stub,refreshRecallCount:stub,addCard:(...args)=>saved.push(args)})
+ reading.state.onlineTranslation=false
+ vm.runInContext(piece('function showWord(','// Recall / Insights'),reading)
+ const anchor={isConnected:true,getBoundingClientRect:stub,closest:stub,classList:{add:stub}}
+ for(const pinned of [false,true]){
+  reading.closeWordPopup()
+  reading.showWord(anchor,'waiting',{en:'The waiting list.',pt:'A lista de espera.'},'en',pinned,4)
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(reading.wordLookup.meaning,'lista de espera')
+  buttons['Salvar palavra'].click()
+  buttons['Salvar expressão'].click()
+ }
+ assert.deepEqual(saved.map(v=>v.slice(0,2)),[['waiting','esperando'],['waiting list','lista de espera'],['waiting','esperando'],['waiting list','lista de espera']])
+ console.log('Passed: simulated hover and tap save the word and full expression separately')
+}
