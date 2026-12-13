@@ -445,3 +445,83 @@ assert.equal((await reading.resolveGloss('bank',{en:'The bank near the river ban
  assert.deepEqual(saved.map(v=>v.slice(0,2)),[['waiting','esperando'],['waiting list','lista de espera'],['waiting','esperando'],['waiting list','lista de espera']])
  console.log('Passed: simulated hover and tap save the word and full expression separately')
 }
+
+{
+ const env={DB:table,FIREBASE_PROJECT_ID:'test',FIREBASE_API_KEY:'fake',FIREBASE_APP_ID:'test'}
+ const auth=ctx.accountFor
+ try{
+  const session=()=>ctx.index_default.fetch(new Request(origin+'/api/session?start=1'),env)
+  ctx.accountFor=async()=>null
+  assert.equal((await session()).status,401)
+  ctx.accountFor=async()=>owner
+  const response=await session()
+  assert.match(response.headers.get('cache-control'),/no-store/)
+  const launch=await response.json()
+  const before=(await call('/api/library')).data
+  assert.equal(launch.meta.hash,before.hash)
+  assert.equal(launch.meta.revision,before.revision)
+  assert.equal(await ctx.hashContent(launch.manifest),before.hash)
+  const ids=JSON.parse(launch.manifest).settings
+  assert.equal((await call('/api/parts?ids='+ids[0])).data.length,1)
+  owner='newUser'
+  assert.equal((await call('/api/parts?ids='+ids[0])).data.length,0)
+  const empty=await (await session()).json()
+  assert.equal(empty.meta.revision,0)
+  assert.equal(empty.manifest,null)
+  owner='owner'
+  assert.equal((await call('/api/parts?ids=no')).status,400)
+  assert.equal((await call('/api/parts?ids='+Array(6).fill(ids[0]).join(','))).status,400)
+  const request=ctx.requestJSON,paths=[]
+  const open=()=>ctx.cloudContent({...before,inlineIndex:launch.manifest})
+  let initial
+  try{
+   ctx.requestJSON=async path=>{paths.push(path);return request(path)}
+   initial=await open()
+   assert(paths.some(p=>p.startsWith('/api/parts?')))
+   assert(!paths.includes('/api/content?hash='+before.hash))
+   ctx.requestJSON=async path=>{
+    const reply=await request(path)
+    if(path.startsWith('/api/parts?'))reply.data[0].body='{}'
+    return reply
+   }
+   await assert.rejects(open(),/integridade/)
+   ctx.requestJSON=async path=>path.startsWith('/api/parts?')?{data:[]}:request(path)
+   assert.equal(JSON.stringify(await open()),JSON.stringify(initial))
+  }finally{ctx.requestJSON=request}
+  console.log('Passed: signed session bootstrap, batch ownership, byte integrity, limits and single-part fallback')
+  const settings={...initial,size:30,leading:'open',measure:'narrow',face:'clean',theme:'dark'}
+  const bundle=await ctx.prepareCloud({content:JSON.stringify(settings),revision:before.revision},true)
+  assert(bundle.inline)
+  const corrupted={...bundle,inline:{...bundle.inline,content:'{}'}}
+  assert.equal((await save(before.revision,before.position,corrupted)).status,400)
+  assert.equal((await call('/api/library')).data.revision,before.revision)
+  const result=await save(before.revision,before.position,bundle)
+  assert.equal(result.status,200)
+  assert.equal((await ctx.cloudContent(result.data)).size,30)
+  assert.deepEqual(result.data.position,before.position)
+  assert.equal(JSON.stringify((await ctx.cloudContent(result.data)).books),JSON.stringify(initial.books))
+  assert.equal((await save(before.revision,before.position,bundle)).data.revision,result.data.revision)
+  const stale=await save(before.revision,before.position,{hash:before.hash})
+  assert.equal(stale.status,409)
+  console.log('Passed: atomic reader preferences, idempotent retries, contents and position unchanged across devices')
+ }finally{ctx.accountFor=auth;owner='owner'}
+}
+{
+ const ux=vm.createContext({})
+ vm.runInContext(piece('function typePrefs','function applyAppearance')+piece('function syncPhase','function presentSync')+piece('function sameCapture','function queueSave'),ux)
+ const pref=ux.typePrefs({size:99,face:'bad',measure:'wide',theme:'dark'})
+ assert.equal(pref.size,38)
+ assert.equal(pref.face,'classic')
+ assert.equal(pref.measure,'wide')
+ assert.equal(pref.theme,'dark')
+ assert.equal(ux.typePrefs({size:1}).size,16)
+ assert.equal(ux.typePrefs({}).size,23)
+ for(const msg of ['Salvando na nuvem…','Aguardando confirmação da nuvem…','Enviando biblioteca para a nuvem…'])assert.equal(ux.syncPhase(msg),'pending')
+ for(const msg of ['Sem conexão','com conflito','Falha ao carregar'])assert.equal(ux.syncPhase(msg),'attention')
+ assert.equal(ux.syncPhase('Sincronizado'),'ok')
+ ux.lastCapture=draft
+ assert(ux.sameCapture(structuredClone(draft)))
+ assert(!ux.sameCapture({...draft,position:{...draft.position,pages:{A:31,B:2}}}))
+ assert(!ux.sameCapture({...draft,content:'{}'}))
+ console.log('Passed: reading preference bounds, quiet normal sync, visible errors and exact position change detection')
+}
