@@ -209,6 +209,7 @@ vm.runInContext(piece('async function auditCloud','function backupMenu'),ctx)
 ctx.state={books:combined.books};ctx.pending=null;ctx.sending=false
 const summary=await ctx.auditCloud(()=>{})
 assert(summary.includes('Posições registradas: 4 de 4'))
+assert(summary.includes('Posição fora dos limites em Um'))
 assert(summary.includes('Originais verificados: 1 de 4'))
 const cached=ctx.cloudContent
 ctx.cloudContent=async meta=>{const value=await cached(meta);value.books.find(b=>b.original).original.size++;return value}
@@ -755,4 +756,148 @@ assert.equal((await reading.resolveGloss('bank',{en:'The bank near the river ban
  audio.playback='native';audio.activeSpeechKey=JSON.stringify(['A',0,'paragraph',2,'pt']);audio.rememberPlaybackWord()
  assert.equal(saves.length,3)
  console.log('Passed: report opens with book, manual level, quiz, cancellation, persistence, opt-out, session isolation and speech boundaries')
+}
+
+// Cross-feature behavior. All stores and audio buffers are isolated from production.
+{
+ const r=vm.createContext({setTimeout,clearTimeout,console,crypto,state:{books:[]},activeSpeechKey:null,speechOffset:0})
+ vm.runInContext(piece('const $=id=>document.getElementById(id), LANG=','const fresh=')+
+   piece('const pages=b=>','const unitName=')+piece('const pdfLayouts=','function options(')+
+   piece('function expressionBounds','function expressionPicker')+piece('const wordPattern=','function paintWords')+
+   piece('const STATUS_LABELS=','function studyStatusPicker')+piece('function letters(','function setSpot(')+
+   piece('function translatedWordRange','function clearTranslatedHighlights')+piece('function nextReview','const allRecallCards')+
+   piece('const readingBands=','function readingCheck(')+piece('const phraseTries=','async function prepareReading')+
+   piece('let selectingNote=', 'function originalTokens')+piece('function swipePage','function mountGestures')+
+   piece('function dialogueParts','let cueTimer=')+piece('function sceneTone','function stopNeural')+
+   piece('function englishChapter','async function speak(')+piece('let recoveryInfo=', '// The text index belongs')+
+   piece('function joinSentenceTitles','function splitText')+piece('function splitText','function xml')+
+   piece('function sentenceWindows','function openSentenceSaver'),r)
+ for(const lang of ['en','pt','it','fr','es','de']){
+  const pool=r.levelPool(lang);assert.equal(pool.length,24)
+  for(const ok of [true,false]){
+   const a=[],deck=[]
+   for(let i=0;i<12;i++){
+    const q=r.adaptiveQuestion(pool,a,deck)
+    assert(!deck.includes(q));assert(q.options.includes(q.answer));assert.equal(new Set(q.options).size,4)
+    if(i===1)assert.equal(q.level,ok?3:1)
+    a.push({ok,level:q.level});deck.push(q)
+   }
+   assert.equal(r.adaptiveBand(a),ok?'C2':'A1')
+  }
+ }
+ const normal='He stood in front of the waiting list. His book was full of light.'
+ assert.equal(r.phraseOptions(normal,normal.indexOf('front'),'en')[0].key,'in front of')
+ assert.equal(r.phraseOptions('De repente',3,'pt')[0].key,'de repente')
+ assert.equal(r.phraseOptions('La liste d’attente',3,'fr')[0].key,"liste d'attente")
+ assert.equal(r.phraseOptions('She had, been here.',4,'en').some(x=>x.key==='had been'),false)
+ const block='The waiting list was in the living room. Amelia explained the extraordinary arrangement. A beautifully decorated staircase unfolded. '
+ const b={id:'novel',title:'Novel',page:0,blocks:[{paragraphs:[block.repeat(16)]}],lang:'en',rows:[]}
+ const stats=await r.indexReading(b),levels=new Map([['en:beautifully',{status:'learned'}],['en:extraordinary',{status:'unknown'}]])
+ const plan=r.prepPool(b,stats,levels,'B1',null,[],'pt')
+ assert(plan.selected.some(x=>x.term==='waiting list'&&x.meaning==='lista de espera'))
+ assert(plan.selected.some(x=>x.term==='extraordinary'))
+ assert(!plan.selected.some(x=>['beautifully','amelia'].includes(x.term)))
+ assert(plan.selected.length<=9&&plan.after>plan.initial)
+ const recall={cards:{},reviews:{}};r.studyData=()=>recall;r.state.recall=recall
+ const word=plan.selected.find(x=>x.term==='waiting list')
+ assert.equal(r.ratePreview(b,word,'pt','lista de espera',2,1,1400),10)
+ assert.equal(r.ratePreview(b,word,'pt','lista de espera',2,1,1500),null)
+ const card=Object.values(recall.cards)[0]
+ assert.equal(card.context,'');assert.equal(card.bookId,b.id);assert(card.due>1400&&card.prepared)
+ assert.equal(Object.keys(recall.reviews).length,1)
+ assert.equal(r.readingRun({insights:{days:{'2026-12-28':40,'2026-12-29':50,'2026-12-30':10,'2026-12-31':1}}},new Date(2027,0,1,12)).current,4)
+ console.log('Passed: adaptive branching across six languages, multilingual phrases, prep selection, FSRS, XP, deduplication and streaks')
+ const rows=[{en:'The waiting list'},{en:'was in the living room.'}]
+ const m=r.noteRanges(b,rows)
+ const note=r.noteSelection(b,rows,m[6],m[1]);assert.equal(note.quote,'waiting list was in the living')
+ const updated=r.noteRanges(b,[{en:'The   waiting list was in the living room.'}])
+ assert.equal(updated[6].end,note.end);assert.equal(updated[1].start,note.start)
+ const v1={id:'n',note:'a',updated:1},v2={...v1,note:'b',updated:2},v3={...v1,note:'c',updated:3}
+ const lib=map=>({books:[{...b,annotations:map}]})
+ const merged=ctx.mergeLibraryContent(lib({n:v2}),lib({n:v3,m:{...v1,id:'m'}}),lib({n:v1}))
+ assert.deepEqual(Object.values(merged.books[0].annotations).map(x=>x.note).sort(),['a','b','c'])
+ const tombstone={id:'n',deleted:true,updated:50}
+ assert(ctx.mergeLibraryContent(lib({n:tombstone}),lib({n:v1}),lib({n:v1})).books[0].annotations.n.deleted)
+ const pos={pages:{novel:0},active:'novel',spots:{novel:{page:0,offset:note.start}}}
+ const payload=lib({n:{...note,...v1}})
+ const prepared=await ctx.prepareCloud({content:JSON.stringify(payload),position:pos,revision:0})
+ const restored=await ctx.cloudContent({...prepared,inlineIndex:prepared.content})
+ assert.equal(restored.books[0].annotations.n.quote,note.quote)
+ assert.equal(r.swipePage({x:280,y:80},{x:50,y:102},250),'next')
+ assert.equal(r.swipePage({x:50,y:80},{x:210,y:100},250),'prev')
+ assert.equal(r.swipePage({x:280,y:80},{x:100,y:310},250),null)
+ assert.equal(r.swipePage({x:280,y:80},{x:120,y:81},1500),null)
+ console.log('Passed: reverse selection, annotation anchors across layouts, conflict copies, deletion, note round trip and swipe direction')
+ const mixed='“Get out!” she shouted. “Wait,” he said.'
+ const parts=r.dialogueParts(mixed,0,mixed.length)
+ assert.deepEqual(Array.from(parts.parts,x=>x.dialogue),[true,false,true,false])
+ for(const w of parts.parts)assert.equal(mixed.slice(w.start,w.end),w.sentence)
+ const segments=r.audioParts(mixed)
+ assert(segments[0].dialogue);assert.equal(segments[0].tone.label,'Raiva')
+ assert.equal(r.speakerVoice('af_heart',true),'am_michael')
+ r.state.characterVoices=false;assert.equal(r.speakerVoice('af_heart',true),'af_heart')
+ assert.equal(r.sceneTone(r.performanceCues('Ela sussurrou no escuro.','pt')).label,'Suspense')
+ assert.equal(r.sceneTone(r.performanceCues('Estou com medo.','pt')).label,'Medo')
+ const longText='Chapter 1. '+'An extraordinary staircase. '.repeat(30)
+ const segments2=r.audioParts(longText)
+ assert(segments2[0].chunk.includes('Chapter one'))
+ assert(segments2.every((q,i)=>q.end>q.start&&(!i||q.start>=segments2[i-1].end)))
+ const t='Chapter 1. The waiting list.',wordAt=r.alignment(t,11,t.length)
+ assert.equal(wordAt(0),11);assert.equal(wordAt(1),t.indexOf('list'))
+ console.log('Passed: dialogue vs narration, voices and opt-out, Portuguese mood cues, chunk boundaries, chapter numbers and estimated word timing')
+ const source={id:'q'},original={pages:{q:0},spots:{q:{page:0,offset:0}}}
+ const history=[{position:{pages:{q:9},spots:{q:{page:9,offset:44}}}}]
+ const repair=v=>r.repairReadingPosition([source],v,history,()=>11)
+ assert.equal(repair(original).result.pages.q,0)
+ assert.equal(repair({pages:{q:99}}).result.pages.q,9)
+ assert.equal(repair({pages:{}}).result.spots.q.offset,44)
+ assert.equal(repair({pages:{},spots:{q:{page:4,offset:15}}}).result.pages.q,4)
+ assert.equal(r.repairReadingPosition([source],{pages:{}},[],()=>10).missing,1)
+ const initial=(await call('/api/library')).data
+ assert.equal((await save(initial.revision,{...initial.position,pages:{}},{hash:initial.hash})).status,422)
+ assert.equal((await call('/api/library')).data.revision,initial.revision)
+ const translate={lang:'en',blocks:[],cache:{}}
+ const rows2=[{en:'One'},{en:'One'},{en:'Two'},{en:'Three'},{en:'Four'}]
+ let concurrent=0,peak=0,changes=0
+ Object.assign(r,{onlineAllowed:()=>true,navigator:{},pageRows:()=>rows2,translationEngine:async()=>({translate:async value=>{
+   concurrent++;peak=Math.max(peak,concurrent);await new Promise(r=>setTimeout(r,1));concurrent--;return value+'!'
+ }})})
+ await r.fillPage(translate,0,['pt'],()=>true,false,()=>changes++)
+ assert.equal(changes,4);assert.equal(peak,2)
+ assert.equal(r.groupTranslation(rows2,translate,['pt']).length,0)
+ const stale={lang:'en',blocks:[],cache:{}};let active=true
+ r.translationEngine=async()=>({translate:async value=>{active=false;return value}})
+ await r.fillPage(stale,0,['pt'],()=>active,false,()=>assert.fail('stale translation'))
+ assert.equal(Object.keys(stale.cache).length,0)
+ console.log('Passed: recovery only for invalid pages, server rejects missing positions, bounded parallel translation, cancellation and deduplication')
+}
+{
+ // Exercise preparation through the actual controls, not just the ranking.
+ const b={id:'plan',lang:'en',title:'Fixture',page:0,rows:[{en:'The waiting list.'}]}
+ let node,screen,refresh,saved=0
+ const make=(tag,cls,text)=>({tag,cls,text,children:[],setAttribute(){},classList:{add(){}},focus(){},
+   append(...x){this.children.push(...x)},replaceChildren(...x){this.children=x},contains(child){return this===child||this.children.some(c=>c?.contains?.(child))}})
+ const button=(name,onclick,cls)=>Object.assign(make('button',cls,name),{onclick})
+ const dialog={open:false,contains:x=>node.contains(x),addEventListener(){},close(){this.open=false}}
+ const state={books:[b],recall:{cards:{},reviews:{}},t1:'pt',readingProfiles:{en:{band:'B1'}}}
+ const r=vm.createContext({state,initialized:true,sessionUID:'owner',spots:{},setTimeout,clearTimeout,setInterval:cb=>refresh=cb,clearInterval(){},crypto,make,button,studyDialog:dialog,stopSpeech(){},
+   queueSave(){saved++},studyData:()=>state.recall,displayBook:x=>x,paintWords(){},refreshRecallCount(){},recallHome(){},
+   showStudy(name,el){screen=name;node=el;dialog.open=true}})
+ vm.runInContext(piece('const $=id=>document.getElementById(id), LANG=','const fresh=')+piece('const pages=b=>','const unitName=')+
+   piece('const phraseTries=','async function libraryGuide(')+piece('const readingBands=','function readingCheck(')+
+   piece('function letters(','function setSpot(')+piece('function expressionBounds','function expressionPicker')+
+   piece('const wordPattern=','function paintWords')+piece('const STATUS_LABELS=','function studyStatusPicker')+
+   piece('function translatedWordRange','function clearTranslatedHighlights')+piece('function nextReview','function refreshRecallCount'),r)
+ await r.prepareReading(b.id)
+ const flatten=x=>[x,...x.children.flatMap(flatten)]
+ const find=t=>flatten(node).find(x=>x.cls===t||x.text===t)
+ assert.equal(screen,'Antes de ler');assert.equal(saved,0)
+ find('Começar · 3 minutos').onclick()
+ assert(find('waiting list'));assert(!find('The waiting list.'));assert.equal(saved,0)
+ await find('flashcard').onclick()
+ assert(flatten(node).some(x=>x.value==='lista de espera'));assert(!find('Bom').disabled)
+ find('Bom').onclick()
+ assert.equal(saved,1);assert.equal(Object.keys(state.recall.cards).length,1)
+ assert(find('Ir para a leitura'))
+ console.log('Passed: pre-reading dialog, no story excerpt, no implicit save, flip, grade, FSRS card and final summary')
 }
