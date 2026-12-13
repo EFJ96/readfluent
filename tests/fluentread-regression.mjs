@@ -611,3 +611,148 @@ assert.equal((await reading.resolveGloss('bank',{en:'The bank near the river ban
  }
  console.log('Passed: accessible standalone symbol, header, tab, dark mode variant and versioned app icons')
 }
+
+// Reader report and exact resume positions. No files, account or network required.
+{
+ const r=vm.createContext({setTimeout,clearTimeout,console})
+ vm.runInContext(piece("const $=id=>document.getElementById(id), LANG=","const fresh=")+piece('const pages=b=>','const unitName=')+
+  piece('const pdfLayouts=', 'function options(')+piece('function expressionBounds','function expressionPicker')+
+  piece('const wordPattern=','function paintWords')+piece('const STATUS_LABELS=','function withStudyRating')+
+  piece('function letters(','function setSpot(')+piece('function sentenceWindow(','function openSentenceSaver')+
+  piece('const readingBands=','function readingCheck('),r)
+ const input={id:'report',page:0,lang:'en',physical:[{paragraphs:['The waiting list. The waiting list. Waiting, list. A five-','room apartment.'],lines:['The waiting list. The waiting list. Waiting, list. A five-','room apartment.']}]}
+ const before=JSON.stringify(input),idx=await r.indexReading(input)
+ assert.equal(idx.phrases.get('waiting list'),2)
+ assert.equal(idx.words.get('five-room').n,1)
+ assert.equal(idx.words.has('five'),false)
+ assert.equal(idx.band,null)
+ assert.equal(await r.indexReading(input),idx)
+ assert.equal(JSON.stringify(input),before)
+ const uncalibrated=r.readingFit(idx,new Map(),null)
+ assert.equal(uncalibrated.unknown,null);assert.equal(uncalibrated.percent,null)
+ assert.equal(uncalibrated.expressions.length,1)
+ const library={lexicon:{'en:waiting list':{status:'learned'},'pt:apple':{status:'unknown'}},recall:{cards:{
+   one:{term:'Apple',language:'en',status:'learned'},two:{term:'pear',language:'en',status:'unknown'},
+   three:{term:'orange',language:'en',status:'studying'},four:{term:'the',language:'en',status:'learned',deleted:true},
+   five:{term:'other',language:'en',status:'learned',kind:'sentence'}}}}
+ const levels2=r.wordLevels(library)
+ assert.equal(r.readingFit(idx,levels2,'B2').expressions.length,0)
+ assert(!levels2.has('en:the'));assert(!levels2.has('en:other'))
+ const counted=await r.indexReading({rows:[{en:'Apple apple pear orange',pt:'Ignorar outras traduções.'}],lang:'en'})
+ assert.equal(counted.words.size,3)
+ const fit=r.readingFit(counted,levels2,null)
+ assert.equal(fit.percent,63);assert.equal(fit.marked,1);assert.equal(fit.missing,1)
+ assert.equal(r.readingFit(counted,new Map(),'A1').expressions.length,0)
+ const words=await r.indexReading({blocks:[{paragraphs:['The unanticipated consequences of a waiting list. '.repeat(100)]}],lang:'en'})
+ assert.ok(words.band)
+ assert(r.readingFit(words,levels2,'A1').percent<r.readingFit(words,levels2,'C2').percent)
+ const empty={id:'empty',lang:'fr',physical:[{lines:[],paragraphs:[]}]}
+ const none=await r.indexReading(empty)
+ assert.equal(none.tokens,0);assert.equal(none.band,null)
+ assert.equal(r.readingDuration(empty,none,{},null,false),null)
+ console.log('Passed: PDF compounds, phrase boundaries, blank pages, EPUB blocks, vocabulary overrides and weighted comprehension')
+ for(const [lang,phrase] of Object.entries({en:'waiting list',pt:'de repente',fr:'liste d’attente',de:'auf einmal',es:'sin embargo',it:'di nuovo'})){
+   const deck=r.readingQuiz(lang)
+   assert.equal(deck.length,12)
+   for(const q of deck){assert.equal(new Set(q.options).size,4);assert(q.options.includes(q.answer))}
+   const localized=await r.indexReading({lang,rows:[{[lang]:phrase}]})
+   assert.equal(localized.phrases.size,1)
+ }
+ assert.deepEqual([0,4,7,8,10,12].map(n=>r.quizBand(n)),['A1','A2','B1','B2','C1','C2'])
+ const b={id:'time',page:1,lang:'en'},pos={page:1,offset:50}
+ const wordsByPage={tokens:400,pageWords:[100,100,100,100],pageChars:[100,100,100,100]}
+ const history={pages:{'["time",0]':true,'["time",1]':true,'["time",2]':true,'["other",2]':true},bookDays:{time:{today:180},other:{today:15}}}
+ assert.equal(r.readingDuration(b,wordsByPage,history,pos,false).minutes,3)
+ assert.equal(r.readingDuration(b,wordsByPage,history,pos,false).wpm,100)
+ assert.equal(r.readingDuration(b,wordsByPage,history,pos,true).minutes,0)
+ assert.equal(r.readingDuration(b,wordsByPage,null,pos,false).wpm,130)
+ assert.equal(r.readingDuration(b,wordsByPage,null,pos,false).minutes,2)
+ assert.equal(r.readingDuration(b,wordsByPage,null,{page:0,offset:100},false).minutes,3)
+ const base={books:[],readingProfiles:{en:{band:'A2',updated:77}}}
+ const device1={books:[],readingProfiles:{en:{band:'B1',updated:12}},showReadingReport:false}
+ const device2={books:[],readingProfiles:{...base.readingProfiles,es:{band:'B2',updated:80}}}
+ const sync=ctx.mergeLibraryContent(device1,device2,base)
+ assert.equal(sync.readingProfiles.en.band,'B1');assert.equal(sync.readingProfiles.es.band,'B2')
+ assert.equal(sync.showReadingReport,false)
+ const liveBefore=(await call('/api/library')).data,prior=await ctx.cloudContent(liveBefore)
+ const encoded=await ctx.prepareCloud({content:JSON.stringify({...prior,readingProfiles:sync.readingProfiles,showReadingReport:false}),revision:liveBefore.revision},true)
+ const recorded=await save(liveBefore.revision,liveBefore.position,encoded)
+ assert.equal(recorded.status,200)
+ const out=await ctx.cloudContent((await call('/api/library')).data)
+ assert.equal(JSON.stringify(prior.books),JSON.stringify(out.books))
+ assert.deepEqual(recorded.data.position,liveBefore.position)
+ assert.equal(out.readingProfiles.en.band,'B1');assert.equal(out.readingProfiles.es.band,'B2')
+ assert.equal(out.showReadingReport,false)
+ console.log('Passed: six language tests, assessment sync over two devices, archive round trip and reading pace')
+ const orig='A five-room apartment, then a five-room apartment.'
+ const page=[{en:orig}],target=orig.lastIndexOf('five-room')
+ reading.state.segment='paragraph'
+ const anchor=reading.spotFor(b,page,0,target+5)
+ assert.equal(anchor.start,target)
+ assert.equal(reading.spotLocation(b,page,anchor).start,target)
+ reading.state.segment='line'
+ const lines=[{en:'A five-room apartment,'},{en:'then a   five-room apartment.'}]
+ const moved=reading.spotLocation(b,lines,anchor)
+ assert.equal(moved.row,1);assert.equal(moved.start,lines[1].en.indexOf('five-room'))
+ assert.equal(reading.spotLocation(b,lines,{...anchor,page:8}),null)
+ const persisted=ctx.mergeLibraryPositions({pages:{time:1},changed:{time:111},spots:{time:anchor}},{pages:{time:1},changed:{time:42}},null,[b])
+ assert.equal(persisted.spots.time.start,target)
+ console.log('Passed: exact selected word through compounds, repeated phrases, whitespace changes, page changes and sync')
+}
+{
+ const b={id:'A',title:'A short novel',author:'A. Writer',rows:[{en:'She was on a waiting list. '.repeat(24)}],lang:'en',page:0}
+ const controls={},saves=[]
+ let dom
+ const make=(tag,cls,text)=>({
+   tag,cls,textContent:text,children:[],options:[],isConnected:true,
+   append(...els){this.children.push(...els)},add(opt){this.options.push(opt)},
+   setAttribute(){},focus(){},addEventListener(){},
+   replaceChildren(...els){this.children=els}
+ })
+ const $=id=>controls[id]??=make('button',id)
+ const button=(title,onclick,cls)=>Object.assign(make('button',cls,title),{onclick})
+ const all=el=>[el,...el.children.flatMap(all)]
+ const get=cls=>all(dom).find(x=>x.cls===cls)
+ const studyDialog={open:false,contains:el=>all(dom).includes(el),close(){this.open=false},addEventListener(){}}
+ const options={
+   book:()=>b,sessionUID:'one',initialized:true,appView:'library',spots:{},setTimeout,console,make,button,$,
+   Option:class{constructor(text,value){Object.assign(this,{text,value})}},
+   bookCover:()=>make('img'),glyph:()=>make('svg'),displayBook:x=>x,PAGE:4,LANG:{en:'Inglês'},studyDialog,
+   pages:()=>1,state:{books:[b],active:b.id,segment:'paragraph'},shelfMeta:()=>({}),setShelfMeta(){},
+   queueSave(){saves.push(true)},setAppView:view=>options.appView=view,notice(){},resetTranslationRetry(){},
+   finishScroll(){},rememberPlaybackWord(){},save(){},scheduleTranslation(){},
+   showStudy(title,el){dom=el;studyDialog.open=true}
+ }
+ const ui=vm.createContext(options)
+ vm.runInContext(piece('function letters(','function setSpot(')+piece('function expressionBounds','function expressionPicker')+
+   piece('const wordPattern=','function paintWords')+piece('function openShelfBook(', 'function shelfProgress(')+
+   piece('const readingBands=','void initializeLogin();'),ui)
+ ui.openShelfBook('A');await new Promise(r=>setTimeout(r,25))
+ assert(get('fr-report'));assert.equal(saves.length,0)
+ assert.equal(get('fr-meter').children[0].children[1].textContent,'—')
+ const select=()=>all(dom).find(x=>x.tag==='select')
+ select().value='B2';select().onchange()
+ assert.equal(saves.length,1);assert.equal(select().value,'B2')
+ assert.match(get('fr-meter').children[0].children[1].textContent,/\d+%/)
+ get('fr-calibrate').children[1].onclick()
+ assert(get('fr-check'))
+ for(let i=0;i<12;i++)get('fr-skip').onclick()
+ assert.equal(saves.length,2);assert.equal(select().value,'A1')
+ get('fr-calibrate').children[1].onclick()
+ get('fr-skip').onclick();get('fr-link').onclick();get('fr-link').onclick()
+ assert.equal(saves.length,2);assert.equal(select().value,'A1')
+ const toggle=get('fr-actions').children[0].children[0];toggle.checked=false;toggle.onchange()
+ get('fr-actions').children[1].onclick()
+ assert.equal(studyDialog.open,false)
+ ui.appView='library';ui.openShelfBook(b.id);assert(!studyDialog.open)
+ await controls.readingReport.onclick();assert(studyDialog.open)
+ const old=select();ui.sessionUID='two';old.value='C1';old.onchange()
+ assert.equal(options.state.readingProfiles.en.band,'A1');assert.equal(saves.length,3)
+ const audio=vm.createContext({book:()=>b,playback:'native',lastBoundary:12,activeSpeechKey:JSON.stringify(['A',0,'paragraph',2,'en']),state:{segment:'paragraph'},setSpot:(...args)=>saves.push(args)})
+ vm.runInContext(piece('function rememberPlaybackWord()', "$('speechStop').onclick="),audio)
+ audio.rememberPlaybackWord();assert.deepEqual(saves.pop(),[2,12,true])
+ audio.playback='neural';audio.rememberPlaybackWord()
+ audio.playback='native';audio.activeSpeechKey=JSON.stringify(['A',0,'paragraph',2,'pt']);audio.rememberPlaybackWord()
+ assert.equal(saves.length,3)
+ console.log('Passed: report opens with book, manual level, quiz, cancellation, persistence, opt-out, session isolation and speech boundaries')
+}
