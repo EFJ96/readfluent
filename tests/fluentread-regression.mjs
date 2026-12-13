@@ -169,7 +169,7 @@ console.log('Passed: two device edits, stale write rejected, merged and download
 
 const reading={state:{segment:'paragraph'},LOCALE:{en:'en-US'}}
 vm.createContext(reading)
-vm.runInContext(piece('function joinSentenceTitles','function splitText')+piece('function splitText','function xml')+piece('function sentenceWindow','function openSentenceSaver')+piece('function letters','function setSpot')+piece('const wordPattern=','function paintWords')+piece('function scanVocabulary','function bookMap'),reading)
+vm.runInContext(piece('function joinSentenceTitles','function splitText')+piece('function splitText','function xml')+piece('function sentenceWindow','function openSentenceSaver')+piece('function letters','function setSpot')+piece('const wordPattern=','function paintWords')+piece('const pdfLayouts=', 'function options(')+piece('function scanVocabulary','function bookMap'),reading)
 const sampleBook={lang:'en',page:5,physical:[{paragraphs:['Hello. Next sentence. Hello.']}]}
 const spot=reading.spotFor(sampleBook,[{en:'Hello. Next sentence.'}],0,9)
 assert.equal(spot.start,7)
@@ -340,3 +340,36 @@ assert(progress.countsAsReading(true,'source','neural',false,false))
 assert(!progress.countsAsReading(false,'source','neural',false,true))
 assert(progress.countsAsReading(false,null,null,false,false))
 console.log('Passed: voice settings and previews excluded from reading time')
+
+{
+ reading.LANG={en:'English',pt:'Português'}
+
+ const lines=['Chapter 1','They rented a five-','room apartment.','They saw a four-room','apartment nearby.','Next.']
+ const block={lines,paragraphs:['Chapter 1','They rented a fiveroom apartment. They saw a four-room apartment nearby.','Next.']}
+ const snapshot=JSON.stringify(block)
+ const pdf={page:0,lang:'en',physical:[block],cache:{}}
+ for(const line of lines)pdf.cache[JSON.stringify(['pt',line])]='old'
+ for(const mode of ['line','sentence','paragraph']){
+  reading.state.segment=mode
+  const rows=reading.blockRows(pdf,block)
+  const english=rows.map(r=>r.en).join(' ')
+  assert.equal(english,'Chapter 1 They rented a five-room apartment. They saw a four-room apartment nearby. Next.')
+  assert.equal(rows[0].pt,'old')
+  const fixed=rows.find(r=>r.en.includes('five-room'))
+  assert.notEqual(fixed.pt,'old')
+  reading.cachePut(pdf,fixed,'pt','new')
+  assert.equal(reading.blockRows(pdf,block).find(r=>r.en.includes('five-room')).pt,'new')
+  assert.match(reading.translationInput(fixed.en,'en','pt'),/apartment with five rooms/)
+ }
+ assert.equal(JSON.stringify(block),snapshot)
+ reading.state.segment='line'
+ const oldSpot=reading.spotFor(pdf,lines.map(en=>({en})),3)
+ delete oldSpot.layout
+ assert.equal(reading.spotLocation(pdf,reading.blockRows(pdf,block),oldSpot).row,2)
+ assert.equal(reading.translationInput('a four-room apartment','en','pt'),'an apartment with four rooms')
+ assert.equal(reading.translationInput('one-room flats','en','pt'),'flats with one room')
+ assert.equal(reading.translationInput('five-room apartment','en','it'),'five-room apartment')
+ assert.equal(reading.pdfReadingLayout({lines:['read\u00ad','ing'],paragraphs:['read\u00ad ing']}).paragraphs[0],'reading')
+ assert.equal(reading.pdfReadingLayout({lines:['self-','centered'],paragraphs:['self-','centered']}).paragraphs[0],'self-centered')
+ console.log('Passed: PDF compounds, noun continuity, preserved source, stale fragments, translation and legacy anchors')
+}
