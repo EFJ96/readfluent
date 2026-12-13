@@ -114,7 +114,7 @@ const ui={readSpeed:{},readThrough:{setAttribute(){}},sentences:{querySelectorAl
 const b={id:'book',page:0}
 const lines=[['Chapter 1','Next line'],['Last line']].map((arr,p)=>arr.map((s,i)=>JSON.stringify([b.id,p,'sentence',i,'en',s])))
 const spoken=[]
-const ctx2={state:{segment:'sentence'},book:()=>b,$:id=>ui[id],notice:()=>{},speechRequest:0,playback:false,paused:false,activeSpeechKey:null,stopSpeech(){ctx2.speechRequest++},finishSpeech(){ctx2.activeSpeechKey=null},speak(text,lang,key,keep){assert.equal(keep,true);ctx2.activeSpeechKey=key;spoken.push(ctx2.englishChapter(text));ctx2.speechRequest++}}
+const ctx2={iconControl(el,key,name){el.textContent=name},state:{segment:'sentence'},book:()=>b,$:id=>ui[id],notice:()=>{},speechRequest:0,playback:false,paused:false,activeSpeechKey:null,stopSpeech(){ctx2.speechRequest++},finishSpeech(){ctx2.activeSpeechKey=null},speak(text,lang,key,keep){assert.equal(keep,true);ctx2.activeSpeechKey=key;spoken.push(ctx2.englishChapter(text));ctx2.speechRequest++}}
 vm.createContext(ctx2)
 vm.runInContext(piece('let continuousBook=', 'function toggleSpeech')+piece('function englishChapter','async function speak('),ctx2)
 ui.readThrough.onclick()
@@ -524,4 +524,62 @@ assert.equal((await reading.resolveGloss('bank',{en:'The bank near the river ban
  assert(!ux.sameCapture({...draft,position:{...draft.position,pages:{A:31,B:2}}}))
  assert(!ux.sameCapture({...draft,content:'{}'}))
  console.log('Passed: reading preference bounds, quiet normal sync, visible errors and exact position change detection')
+}
+
+{
+ const current=(await call('/api/library')).data
+ const req=ctx.requestJSON
+ let downloads=0
+ try{
+  ctx.requestJSON=async (...args)=>{
+   const r=await req(...args)
+   if(args[0].startsWith('/api/parts?'))downloads+=r.data.length
+   if(args[0].startsWith('/api/content?'))downloads++
+   return r
+  }
+  const full=await ctx.cloudContent(current)
+  const cold=downloads
+  downloads=0
+  const live=await ctx.cloudContent(current,true)
+  assert(downloads<cold)
+  assert.equal(JSON.stringify(full),JSON.stringify(live))
+  downloads=0
+  await ctx.cloudContent(current)
+  assert.equal(downloads,cold)
+ }finally{ctx.requestJSON=req}
+ console.log('Passed: live refresh reuses verified fragments while cloud audits always fetch from origin')
+}
+{
+ let saved=0
+ const b={id:'A',page:12}
+ const scroll=vm.createContext({appView:'reader',initialized:true,book:()=>b,continuousBook:null,document:{querySelector:()=>null,documentElement:{scrollTop:100}},state:{segment:'sentence'},lastSpotScroll:0,followScroll:()=>saved++,setTimeout,clearTimeout})
+ vm.runInContext(piece('let spotTimer,',"window.addEventListener('pagehide',finishScroll)"),scroll)
+ const move=()=>scroll.scrolled({target:scroll.document})
+ move();move();scroll.finishScroll();scroll.finishScroll()
+ assert.equal(saved,1)
+ move();b.page=13;scroll.finishScroll()
+ assert.equal(saved,1)
+ move();scroll.state.segment='line';scroll.finishScroll()
+ assert.equal(saved,1)
+ scroll.appView='library';move();scroll.finishScroll()
+ assert.equal(saved,1)
+ console.log('Passed: immediate reader exit captures last scroll once, with no stale position after navigation')
+}
+{
+ const ux=vm.createContext({book:()=>null,make:(tag,cls,text)=>({cls,text,children:[],append(...args){this.children.push(...args)}})})
+ ux.button=(text,click,cls)=>({...ux.make('button',cls,text),click,classList:{toggle(){}}})
+ vm.runInContext(piece('function displayBook','function bookCover')+piece('function firstCard','function recallHome'),ux)
+ const sample=ux.firstCard().children[0].children[0]
+ assert.equal(sample.children[0].children[1].text,'waiting list')
+ assert.equal(sample.children[1].hidden,true)
+ sample.click()
+ assert.equal(sample.children[1].hidden,false)
+ assert.equal(sample.children[1].children[1].text,'lista de espera')
+ sample.click()
+ assert.equal(sample.children[0].hidden,false)
+ const book={title:'A Novel - Silva, Ana'}
+ assert.equal(ux.displayBook(book).author,'Ana Silva')
+ assert.equal(book.title,'A Novel - Silva, Ana')
+ assert.equal(ux.displayBook({...book,author:'John'}).title,book.title)
+ console.log('Passed: example card flips without an account write and title formatting preserves book metadata')
 }
