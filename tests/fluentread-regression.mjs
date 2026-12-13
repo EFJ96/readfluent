@@ -583,3 +583,31 @@ assert.equal((await reading.resolveGloss('bank',{en:'The bank near the river ban
  assert.equal(ux.displayBook({...book,author:'John'}).title,book.title)
  console.log('Passed: example card flips without an account write and title formatting preserves book metadata')
 }
+
+{
+ const get=path=>ctx.index_default.fetch(new Request(origin+path),{})
+ const vectors={}
+ for(const asset of ['symbol','wordmark','icon']){
+  const res=await get('/'+asset+'.svg?v=bird1')
+  assert.equal(res.status,200)
+  assert.match(res.headers.get('content-type'),/^image\/svg\+xml/)
+  const svg=vectors[asset]=await res.text()
+  assert.match(svg,/aria-label="FluentRead"/)
+  assert.match(svg,/#FF652F/)
+  assert.doesNotMatch(svg,/<(?:text|image|script|foreignObject)\b/)
+ }
+ assert(vectors.wordmark.includes(vectors.symbol.slice(vectors.symbol.indexOf('<path'),-6)))
+ assert.match(vectors.icon,/prefers-color-scheme:dark/)
+ assert.match(html,/class="fr-wordmark"[^>]+aria-label="FluentRead"/)
+ assert.match(html,/href="\/icon.svg\?v=bird1"/)
+ assert.match(html,/rel="apple-touch-icon" href="\/app-192.png\?v=bird1"/)
+ for(const entry of manifest.icons){
+  const pic=await get(entry.src)
+  assert.equal(pic.status,200)
+  assert.equal(pic.headers.get('content-type'),'image/png')
+  const bytes=new DataView(await pic.arrayBuffer())
+  assert.equal(bytes.getUint32(16),parseInt(entry.sizes))
+  assert.equal(bytes.getUint32(20),parseInt(entry.sizes))
+ }
+ console.log('Passed: accessible standalone symbol, header, tab, dark mode variant and versioned app icons')
+}
