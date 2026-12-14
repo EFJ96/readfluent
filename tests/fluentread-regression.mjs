@@ -901,3 +901,142 @@ assert.equal((await reading.resolveGloss('bank',{en:'The bank near the river ban
  assert(find('Ir para a leitura'))
  console.log('Passed: pre-reading dialog, no story excerpt, no implicit save, flip, grade, FSRS card and final summary')
 }
+
+{
+  // Exercise both sides, with actual SQL, a deterministic translation provider
+  // and NO active client during scheduled events. Never send a real book.
+  const prev=owner
+  owner='worker-test-reader'
+  const tq='/api/translations',cfg={onlineTranslation:true,onlineTranslationScope:'book',mode:2,t1:'pt',t2:'it',segment:'paragraph'}
+  const example={id:'mock-book',lang:'en',cache:{'["pt","Already known."]':'Já conhecida.'},rows:[],physical:[
+    {lines:['Already known.'],paragraphs:['Already known.']},
+    {lines:['A five-','room apartment.'],paragraphs:['A five-','room apartment.']},
+    {lines:['Blue moon.'],paragraphs:['Blue moon.']},
+    {lines:['Next sentence.'],paragraphs:['Next sentence.']}]}
+  const other={id:'mock-2',lang:'en',rows:[{en:'A small house.'}]}
+  let version=0
+  async function writePolicy(delta={},books=[example,other]){
+    const content=JSON.stringify({...cfg,...delta,books})
+    const pos={active:'mock-2',pages:Object.fromEntries(books.map(b=>[b.id,b===example?1:0]))}
+    const r=await save(version,pos,await ctx.prepareCloud({revision:version,content,position:pos}))
+    assert.equal(r.status,200);version=r.data.revision
+  }
+  ctx.requestJSON=async(...args)=>{const r=await call(...args);assert.equal(r.status,200);return r}
+  vm.runInContext('knownParts.clear();payloadHashes.clear()',ctx)
+  await writePolicy()
+  const putQ=body=>call(tq,{method:'PUT',body:JSON.stringify(body)})
+  const makeClient=()=>{
+    const books=structuredClone([example,other]);books[0].page=1;books[1].page=0
+    const env={crypto,URL,TextEncoder,TextDecoder,console,PAGE:4,sessionUID:owner,initialized:true,conflict:false,
+      navigator:{onLine:true},state:{...cfg,books},committed:{revision:version},offlineSession:false,book:()=>books[1],
+      appView:'library',LANG:{en:'Inglês',pt:'Português',it:'Italiano',es:'Espanhol',fr:'Francês',de:'Alemão'},
+      activeSpeechKey:null,$:()=>null,onlineAllowed:()=>env.state.onlineTranslation===true,
+      setTimeout,clearTimeout,cloudBookIds:new Set(books.map(b=>b.id)),
+      requestJSON:async(...args)=>{const r=await call(...args);return {...r,conflict:r.status===409}}}
+    vm.createContext(env)
+    vm.runInContext(piece('const pages=b=>','const unitName=')+piece('function pageRows','function options(')+
+      piece('function pageTranslated','function showBookTranslationProgress')+
+      piece('async function hashContent','function mergeRecallData')+
+      piece('const queuePlans=',"function setAppView"),env)
+    return env
+  }
+  const firstClient=makeClient()
+  const originalBook=JSON.stringify(firstClient.state.books)
+  await firstClient.refreshQueue()
+  const listQ=async()=>(await call(tq)).data.jobs
+  const jobs=await listQ()
+  assert.equal(jobs.length,2)
+  assert.equal(firstClient.queuedBook(firstClient.state.books[0]),true)
+  assert.ok(jobs.every(j=>j.cursor===0))
+  assert.equal((await putQ({op:'add',chunks:[{ref:'a'.repeat(64),book:'wrong',src:'en',dst:'pt',layout:'paragraph',text:['Oops']}]})).status,409)
+  assert.equal((await ctx.api(new Request(origin+tq,{method:'PUT',headers:{Origin:'https://invalid.example'}}),{DB:table,APP_ORIGIN:origin},owner)).status,403)
+  await firstClient.refreshQueue()
+  assert.equal((await listQ()).length,2)
+  const before=await call('/api/library')
+  const calls=[]
+  const provider=async url=>{
+    const u=new URL(url);assert.equal(u.origin,'https://translate.googleapis.com')
+    const value=u.searchParams.get('q');calls.push(value)
+    if(value==='The book is on the table.')return Response.json([[['O livro está na mesa.']]])
+    return Response.json([[['PT '+value.replaceAll('\n','\nPT ')]]])
+  }
+  Object.assign(ctx,{URLSearchParams,AbortSignal,fetch:provider})
+  const tick=()=>ctx.index_default.scheduled({cron:'* * * * *'},{RF_LIBRARY_DB:table})
+  await tick();await tick()
+  assert.ok((await listQ()).every(j=>j.due===-1))
+  const health=await ctx.index_default.fetch(new Request(origin+'/health/translation'),{RF_LIBRARY_DB:table,FIREBASE_API_KEY:'test'})
+  assert.deepEqual(await health.json(),{scheduled:true,sample:true})
+  assert.equal(calls.filter(s=>s==='The book is on the table.').length,1)
+  assert.ok(calls.join(' ').includes('An apartment with five rooms.'))
+  assert.ok(!calls.join(' ').includes('Already known.'))
+  const mobile=makeClient()
+  await mobile.refreshQueue()
+  assert.equal(JSON.stringify(mobile.state.books),originalBook)
+  assert.equal(mobile.pageRows(mobile.state.books[0],1)[0].pt,'PT An apartment with five rooms.')
+  assert.equal(mobile.pageRows(mobile.state.books[0],0)[0].pt,'Já conhecida.')
+  assert.equal(mobile.pageRows(mobile.state.books[1],0)[0].pt,'PT A small house.')
+  assert.equal(mobile.shelfTranslation(mobile.state.books[0]).pct,100)
+  const num=calls.length;await tick();assert.equal(calls.length,num)
+  assert.deepEqual(before,await call('/api/library'))
+  owner='unrelated-user'
+  assert.equal((await listQ()).length,0)
+  assert.equal((await putQ({op:'read',ids:jobs.map(j=>j.ref)})).data.chunks.length,0)
+  owner='worker-test-reader'
+  console.log('Passed: saved account consent, automatic queue, PDF repair, closed reader, second device, independent progress and cache isolation')
+
+  const job=(tag,text)=>({ref:tag.repeat(64),book:example.id,src:'en',dst:'pt',layout:'paragraph',text})
+  const add=chunk=>putQ({op:'add',chunks:[chunk]})
+  const results=async ref=>(await putQ({op:'read',ids:[ref]})).data.chunks[0]
+  const blocked=job('1',['Secret'])
+  await add(blocked)
+  await writePolicy({onlineTranslation:false})
+  await tick()
+  assert.equal(calls.length,num)
+  assert.equal((await results(blocked.ref)).due,-2)
+  assert.equal((await add(blocked)).status,409)
+  await writePolicy({onlineTranslationScope:'old'})
+  assert.equal((await add(blocked)).status,409)
+  await writePolicy({segment:'line'})
+  assert.equal((await add(blocked)).status,409)
+  await writePolicy()
+  await add(blocked)
+  let delayed,enter
+  const waiting=new Promise(r=>{enter=r})
+  ctx.fetch=async url=>{enter();await new Promise(r=>{delayed=r});return provider(url)}
+  const task=tick();await waiting;await tick();delayed();await task
+  assert.equal(calls.length,num+1)
+  assert.equal((await results(blocked.ref)).due,-1)
+  const lines=job('2',['First item.','Second item.'])
+  await add(lines)
+  ctx.fetch=async url=>new URL(url).searchParams.get('q').includes('\n')?Response.json([[['Combined incorrectly']]]):provider(url)
+  await tick()
+  assert.deepEqual((await results(lines.ref)).answers,['PT First item.','PT Second item.'])
+  const slow=job('3',['A'.repeat(1200),'Another sentence'])
+  await add(slow)
+  let attempted=0
+  ctx.fetch=async url=>++attempted===2?new Response('',{status:429}):provider(url)
+  await tick()
+  const paused=await results(slow.ref)
+  assert.equal(paused.failures,1);assert.ok(paused.due>Date.now());assert.equal(paused.cursor,0)
+  await tick();assert.equal(attempted,2)
+  db.exec('UPDATE rf_translation_clock SET resume=0; UPDATE rf_translation SET due=0 WHERE failures>0')
+  ctx.fetch=provider;await tick()
+  const ok=await results(slow.ref)
+  assert.equal(ok.answers[0],'PT '+'A'.repeat(1150)+' PT '+'A'.repeat(50))
+  assert.equal(ok.answers[1],'PT Another sentence')
+  assert.equal(ok.due,-1)
+  const removed=job('4',['Do not translate this'])
+  await add(removed)
+  const totalCalls=calls.length
+  await writePolicy({},[other])
+  await tick()
+  assert.equal(calls.length,totalCalls)
+  assert.ok((await listQ()).every(j=>j.book===other.id))
+  assert.equal(await results(removed.ref),undefined)
+  owner=prev
+  console.log('Passed: opt-out, old scope, mode switch, lease, merged provider output, 429 cooldown, exact resume and deletion')
+  assert.ok(!html.includes("?'Tradução pronta':'Tradução '+t.pct"))
+  assert.ok(!html.includes('id="bookTranslationProgress"'))
+  assert.ok(piece('function shelfBookDetails','function dailyStats').includes('queuePanel(b)'))
+  console.log('Passed: translation progress only inside book details')
+}
