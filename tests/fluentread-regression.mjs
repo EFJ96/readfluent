@@ -930,7 +930,7 @@ assert.equal((await reading.resolveGloss('bank',{en:'The bank near the river ban
     const env={crypto,URL,TextEncoder,TextDecoder,console,PAGE:4,sessionUID:owner,initialized:true,conflict:false,
       navigator:{onLine:true},state:{...cfg,books},committed:{revision:version},offlineSession:false,book:()=>books[1],
       appView:'library',LANG:{en:'Inglês',pt:'Português',it:'Italiano',es:'Espanhol',fr:'Francês',de:'Alemão'},
-      activeSpeechKey:null,$:()=>null,onlineAllowed:()=>env.state.onlineTranslation===true,
+      activeSpeechKey:null,$:()=>null,document:{querySelectorAll:()=>[env.audit]},audit:{dataset:{auditBook:example.id}},onlineAllowed:()=>env.state.onlineTranslation===true,
       setTimeout,clearTimeout,cloudBookIds:new Set(books.map(b=>b.id)),
       requestJSON:async(...args)=>{const r=await call(...args);return {...r,conflict:r.status===409}}}
     vm.createContext(env)
@@ -947,6 +947,7 @@ assert.equal((await reading.resolveGloss('bank',{en:'The bank near the river ban
   const jobs=await listQ()
   assert.equal(jobs.length,2)
   assert.equal(firstClient.queuedBook(firstClient.state.books[0]),true)
+  assert.match(firstClient.audit.textContent,/fila do servidor|Fila salva/)
   assert.ok(jobs.every(j=>j.cursor===0))
   assert.equal((await putQ({op:'add',chunks:[{ref:'a'.repeat(64),book:'wrong',src:'en',dst:'pt',layout:'paragraph',text:['Oops']}]})).status,409)
   assert.equal((await ctx.api(new Request(origin+tq,{method:'PUT',headers:{Origin:'https://invalid.example'}}),{DB:table,APP_ORIGIN:origin},owner)).status,403)
@@ -1067,6 +1068,28 @@ assert.equal((await reading.resolveGloss('bank',{en:'The bank near the river ban
   ctx.fetch=provider;await tick()
   assert.equal((await results(budget.ref)).due,-1)
   console.log('Passed: on-platform fallback for an unavailable provider, account-wide budget and resume after reset')
+  await writePolicy({onlineTranslation:false,translationHosts:{[example.id]:true}})
+  const hostTask=job('7',['Private text.'])
+  const priorN=calls.length
+  assert.equal((await add(hostTask)).status,200)
+  assert.equal((await add({...job('8',['Blocked']),book:other.id})).status,409)
+  await tick()
+  assert.equal(calls.length,priorN)
+  assert.equal((await results(hostTask.ref)).cursor,0)
+  db.exec("UPDATE rf_translation SET due=0 WHERE ref='"+hostTask.ref+"'")
+  await withAI()
+  assert.equal(calls.length,priorN)
+  assert.equal((await results(hostTask.ref)).due,-1)
+  const front=async book=>ctx.api(new Request(origin+tq,{method:'PUT',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({...hostTask,book,op:'front',text:'Current.'})}),{DB:table,AI,APP_ORIGIN:origin},owner)
+  assert.equal((await front(other.id)).status,409)
+  const first=await front(example.id)
+  assert.equal(first.status,200)
+  assert.equal((await first.json()).answer,'Translated Current.')
+  await writePolicy({onlineTranslation:false})
+  assert.equal((await front(example.id)).status,409)
+  assert.equal(calls.length,priorN)
+  await writePolicy()
+  console.log('Passed: per-book opt-in, no Google even without AI, immediate reading, and opt-out')
   const removed=job('4',['Do not translate this'])
   await add(removed)
   const totalCalls=calls.length
@@ -1140,4 +1163,29 @@ assert.equal((await reading.resolveGloss('bank',{en:'The bank near the river ban
  assert.equal(reading.glossEntry('five-room','A five-room apartment.','Apartamento de cinco cômodos.','en','pt').value,'cinco cômodos')
  assert.ok(reading.wordLesson('warren','A warren of streets.','labirinto')[0].includes('tocas'))
  console.log('Passed: removable particles, object exclusion, context-specific senses, informal language, compound words, IPA and examples')
+}
+
+{
+ const pt=reading.contextualPortuguese
+ assert.equal(pt('They rented a five-room apartment.','Alugou um apartamento com cinco quartos.'),'Alugaram um apartamento com cinco cômodos.')
+ assert.equal(pt('A five-bedroom house.','Casa com cinco quartos.'),'Casa com cinco quartos.')
+ assert.equal(pt('A four-room apartment and a five-room house.','Apartamento de quatro quartos e casa de cinco quartos.'),'Apartamento de quatro cômodos e casa de cinco cômodos.')
+ assert.equal(pt('A warren of narrow corridors.','Um conjunto de corredores estreitos.'),'Um labirinto de corredores estreitos.')
+ assert.equal(pt('The warren of rabbits.','Um conjunto de tocas.'),'Um conjunto de tocas.')
+ assert.equal(pt('She looked the word up in a dictionary.','Ela olhou a palavra em um dicionário.'),'Ela procurou a palavra em um dicionário.')
+ console.log('Passed: contextual corrections respect bedrooms and literal usage')
+}
+{
+ let painted=0
+ const b={id:'one',page:1}
+ const v={state:{books:[b],active:'one'},committed:{hash:'content'},baseSnapshot:{content:'immutable'},lastCapture:{content:'immutable'},pending:false,sending:false,conflict:false,book:()=>b,spots:{},pages:()=>10,positionOf:()=>({}),appView:'library',scheduleShelfRefresh(){painted++},syncStatus(){}}
+ vm.createContext(v)
+ vm.runInContext(piece('function acceptPositionOnly','let positionBus'),v)
+ const meta={hash:'content',revision:2,position:{active:'one',pages:{one:4},spots:{one:{offset:72}},changed:{one:10}}}
+ assert.equal(v.acceptPositionOnly({...meta,hash:'newVersion'}),false)
+ assert.equal(v.acceptPositionOnly({...meta,position:{...meta.position,pages:{one:99}}}),false)
+ v.pending=true;assert.equal(v.acceptPositionOnly(meta),false);assert.equal(b.page,1)
+ v.pending=false;assert.equal(v.acceptPositionOnly(meta),true);assert.equal(b.page,4)
+ assert.equal(v.spots.one.offset,72);assert.equal(painted,1);assert.equal(v.baseSnapshot.content,'immutable')
+ console.log('Passed: switching devices preserves word position and ignores conflicting or invalid checkpoints')
 }
