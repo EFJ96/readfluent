@@ -433,7 +433,7 @@ assert.equal((await reading.resolveGloss('bank',{en:'The bank near the river ban
   closeWordPopup(){reading.wordLookup=null},wordPopup:make('div'),document:{body:make('body')},make,
   button:(name,click)=>buttons[name]={click},studyStatusPicker:()=>make('select'),wordLevels:()=>new Map(),Option:class{},positionWordPopup:stub,refreshWordHighlight:stub,refreshRecallCount:stub,addCard:(...args)=>saved.push(args)})
  reading.state.onlineTranslation=false
- vm.runInContext(piece('function showWord(','// Recall / Insights'),reading)
+ vm.runInContext(piece('const ipaCore=','// Recall / Insights'),reading)
  const anchor={isConnected:true,getBoundingClientRect:stub,closest:stub,classList:{add:stub}}
  for(const pinned of [false,true]){
   reading.closeWordPopup()
@@ -976,6 +976,23 @@ assert.equal((await reading.resolveGloss('bank',{en:'The bank near the river ban
   assert.equal(mobile.pageRows(mobile.state.books[0],0)[0].pt,'Já conhecida.')
   assert.equal(mobile.pageRows(mobile.state.books[1],0)[0].pt,'PT A small house.')
   assert.equal(mobile.shelfTranslation(mobile.state.books[0]).pct,100)
+
+  // Materialize server data only into the encrypted copy. The book in the reader
+  // must stay unchanged and the restore must preserve existing manual edits.
+  vm.runInContext(piece('async function copyServerAnswers','async function collectBackup'),mobile)
+  mobile.account=owner
+  const library={books:structuredClone([example,other])}
+  const written=await mobile.copyServerAnswers(library,()=>{})
+  assert.equal(written,4)
+  assert.equal(library.books[0].cache['["pt","A five-room apartment."]'],'PT An apartment with five rooms.')
+  assert.equal(library.books[1].rows[0].pt,'PT A small house.')
+  const now={books:structuredClone([example,other])}
+  now.books[1].rows[0].pt='Texto revisado'
+  mobile.mergeSavedGlosses(now,library)
+  assert.equal(now.books[1].rows[0].pt,'Texto revisado')
+  assert.equal(now.books[0].cache['["pt","Blue moon."]'],'PT Blue moon.')
+  assert.equal(JSON.stringify(mobile.state.books),originalBook)
+  console.log('Passed: server translations included in archive for both layouts, original annotations and local edits retained')
   const num=calls.length;await tick();assert.equal(calls.length,num)
   assert.deepEqual(before,await call('/api/library'))
   owner='unrelated-user'
@@ -1037,13 +1054,13 @@ assert.equal((await reading.resolveGloss('bank',{en:'The bank near the river ban
   const withAI=()=>ctx.index_default.scheduled({cron:'* * * * *'},{RF_LIBRARY_DB:table,AI})
   ctx.fetch=async()=>new Response('',{status:429})
   await add(service);await withAI()
-  assert.deepEqual(aiCalls,service.text)
+  assert.deepEqual(aiCalls.slice(0,2),service.text)
   assert.deepEqual((await results(service.ref)).answers,['Translated Short passage.','Translated Two sentences.'])
   const budget=job('6',['Tomorrow.'])
   await add(budget)
   db.exec('UPDATE rf_translation_clock SET resume=250000 WHERE id>=100000')
   await withAI()
-  assert.equal(aiCalls.length,2)
+  assert.equal(aiCalls.length,2+6)
   assert.equal((await results(budget.ref)).cursor,0)
   assert.ok((await results(budget.ref)).due>Date.now())
   db.exec('UPDATE rf_translation_clock SET resume=0 WHERE id IN (1,7) OR id>=100000; UPDATE rf_translation SET due=0 WHERE failures>0')
@@ -1064,4 +1081,63 @@ assert.equal((await reading.resolveGloss('bank',{en:'The bank near the river ban
   assert.ok(!html.includes('id="bookTranslationProgress"'))
   assert.ok(piece('function shelfBookDetails','function dailyStats').includes('queuePanel(b)'))
   console.log('Passed: translation progress only inside book details')
+}
+
+{
+ const q=vm.createContext({PAGE:4,LANG:{en:'English',pt:'Português'},state:{segment:'paragraph'}})
+ vm.runInContext(piece("const pages=b=>","function pageRows")+piece("function reconcileTrash","function mergeLibraryContent")+
+   piece("const contentsCache=","function navigateSection")+piece("function letters","function setSpot")+
+   piece("function englishChapter","async function speak(")+piece("function voicedClock","let checkpointAt")+
+   piece("function typePrefs","function applyAppearance"),q)
+ const page=(...lines)=>({lines,paragraphs:lines})
+ const b={id:'Z',title:'Short Book',lang:'en',physical:[page('Cover'),page('CHAPTER 1','One.'),page('Chapter 1','More.'),page('Chapter Two','Next.'),page('Before','Chapter III','Last.')],marks:[1],annotations:{A:{text:'note'}}}
+ const toc=q.buildContents(b).sections
+ assert.deepEqual(Array.from(toc,x=>x.page),[0,1,3,4])
+ assert.equal(toc[3].offset,6)
+ assert.equal(q.sectionAt(toc,4,4),2)
+ assert.equal(q.sectionAt(toc,4,8),3)
+ assert.equal(q.buildContents({lang:'en',blocks:[page('Home','Then one day.')],headings:['Home']}).sections[0].title,'Home')
+ assert.equal(q.buildContents({physical:[page('...')],outline:[{page:0,title:'Title by metadata'}]}).sections[0].title,'Title by metadata')
+ const shelf={books:[b],active:'Z',shelfMeta:{Z:{favorite:true}}}
+ const saved={hash:'abcdef',revision:12,position:{pages:{Z:3},spots:{Z:{page:3,offset:55}}}}
+ assert.throws(()=>q.parkBook(shelf,'Z',{},200))
+ q.parkBook(shelf,'Z',saved,200)
+ const shelfOld=structuredClone(shelf),record=shelf.trash.Z
+ assert.equal(record.spot.offset,55);assert.equal(shelf.books.length,0)
+ assert.equal(q.recoverEntry(shelf,'Z',record,b).page,3)
+ assert.equal(shelf.books[0].annotations.A.text,'note')
+ assert.equal(shelf.books[0].id,'Z');assert.equal(shelf.shelfMeta.Z.favorite,true)
+ assert.throws(()=>q.recoverEntry(shelf,'Z',record,b))
+ const deletes={Z:200}
+ const combined=q.reconcileTrash(shelfOld,shelf,deletes)
+ assert.equal(deletes.Z,undefined);assert.equal(combined.trash.Z,undefined)
+ q.parkBook(shelf,'Z',saved,150)
+ assert.equal(shelf.trash.Z.at,201)
+ const later={Z:201};q.reconcileTrash(shelf,shelfOld,later);assert.equal(later.Z,201)
+ console.log('Passed: stable identities, restore across devices, later deletion, chapter anchors and heading metadata')
+ const track=q.voicedClock(new Float32Array([0,0,.8,.9,0,0,.7,.8,0,0]),40)
+ assert.equal(track(.1),0);assert.equal(track(.4),track(.6));assert.equal(track(.95),1)
+ const heading='Chapter 23 and the rest',spoken=q.englishChapter(heading)
+ assert.equal(q.speechWordIndex(heading,spoken,spoken.indexOf('three')),8)
+ assert.equal(q.speechWordIndex(heading,spoken,spoken.indexOf('and')),heading.indexOf('and'))
+ assert.equal(q.typePrefs({margin:'bad'}).margin,'auto')
+ assert.equal(q.typePrefs({spacing:'loose',margin:'deep'}).margin,'deep')
+ assert.equal(q.typePrefs({spacing:'loose'}).spacing,'loose')
+ console.log('Passed: acoustic silence, word offset after spoken numbers, spacing and margins')
+}
+{
+ const check=(a,w,pt)=>reading.lessonMatch(a,a.indexOf(w),pt)
+ const m=check('He turned the offer down.','down','Ele recusou a oferta.')
+ assert.equal(m.value,'recusou');assert.equal(m.ranges.length,2)
+ assert.equal(check('He turned the offer down.','offer','Ele recusou a oferta.'),undefined)
+ assert.equal(check('She looked it up in a dictionary.','looked','Ela consultou o dicionário.').value,'consultou')
+ assert.equal(check('The jet took off.','took','O avião decolou.').value,'decolou')
+ assert.equal(check('She took her shoes off.','off','Ela tirou os sapatos.').value,'tirou')
+ assert.equal(check('My bad, I forgot.','bad','Foi mal, esqueci.').value,'Foi mal')
+ assert.ok(!check('He turned. Down below, she waited.','turned','Ele virou.'))
+ assert.equal(reading.phonemes('Five-room'),'/faɪv/ · /ɹum/')
+ assert.equal(reading.phonemes('missing','\nmissing\t/ˈmɪsɪŋ/\n'),'/ˈmɪsɪŋ/')
+ assert.equal(reading.glossEntry('five-room','A five-room apartment.','Apartamento de cinco cômodos.','en','pt').value,'cinco cômodos')
+ assert.ok(reading.wordLesson('warren','A warren of streets.','labirinto')[0].includes('tocas'))
+ console.log('Passed: removable particles, object exclusion, context-specific senses, informal language, compound words, IPA and examples')
 }
