@@ -431,7 +431,7 @@ assert.equal((await reading.resolveGloss('bank',{en:'The bank near the river ban
  const make=(tag,cls,text)=>({tag,textContent:text,append(...nodes){labels.push(...nodes.map(n=>n.textContent))},after:stub,replaceChildren:stub,classList:{add:stub},add:stub})
  Object.assign(reading,{wordLookup:null,wordSerial:0,initialized:true,sessionUID:'account',book:()=>({id:'book',page:2}),dictionaryTarget:()=>'pt',
   closeWordPopup(){reading.wordLookup=null},wordPopup:make('div'),document:{body:make('body')},make,
-  button:(name,click)=>buttons[name]={click},studyStatusPicker:()=>make('select'),wordLevels:()=>new Map(),Option:class{},positionWordPopup:stub,refreshWordHighlight:stub,refreshRecallCount:stub,addCard:(...args)=>saved.push(args)})
+  button:(name,click)=>buttons[name]={click,setAttribute(k,v){if(k==='aria-label')this.label=v},prepend:stub},studyStatusPicker:()=>make('select'),wordLevels:()=>new Map(),Option:class{},positionWordPopup:stub,refreshWordHighlight:stub,refreshRecallCount:stub,addCard:(...args)=>saved.push(args)})
  reading.state.onlineTranslation=false
  vm.runInContext(piece('const ipaCore=','// Recall / Insights'),reading)
  const anchor={isConnected:true,getBoundingClientRect:stub,closest:stub,classList:{add:stub}}
@@ -440,6 +440,7 @@ assert.equal((await reading.resolveGloss('bank',{en:'The bank near the river ban
   reading.showWord(anchor,'waiting',{en:'The waiting list.',pt:'A lista de espera.'},'en',pinned,4)
   await new Promise(resolve=>setImmediate(resolve))
   assert.equal(reading.wordLookup.meaning,'lista de espera')
+  assert.ok(buttons['Perguntar ao Charles'].label==='Perguntar ao Charles')
   buttons['Salvar palavra'].click()
   buttons['Salvar expressão'].click()
  }
@@ -1338,4 +1339,39 @@ assert.equal((await reading.resolveGloss('bank',{en:'The bank near the river ban
  v.pending=false;assert.equal(v.acceptPositionOnly(meta),true);assert.equal(b.page,4)
  assert.equal(v.spots.one.offset,72);assert.equal(painted,1);assert.equal(v.baseSnapshot.content,'immutable')
  console.log('Passed: switching devices preserves word position and ignores conflicting or invalid checkpoints')
+}
+
+{
+ const oldOwner=owner;owner='worker-test-reader'
+ const source='The tenants signed a lease on a flat.'
+ const question='Lease é financiamento?'
+ const position=JSON.parse(db.prepare('SELECT position FROM library WHERE account=?').get(owner).position)
+ const book=Object.keys(position.pages)[0]
+ let calls=0
+ const AI={run:async(model,opts)=>{
+   calls++;assert.equal(model,'@cf/meta/llama-3.1-8b-instruct-fp8-fast')
+   assert.equal(JSON.parse(opts.messages[1].content).source,source)
+   return {response:'Neste contexto, lease significa contrato de aluguel.',usage:{prompt_tokens:210,completion_tokens:19}}
+ }}
+ async function ask(extra={},ai=AI){
+   const r=await ctx.api(new Request(origin+'/api/charles',{method:'PUT',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({book,question,source,...extra})}),{DB:table,AI:ai,APP_ORIGIN:origin},owner)
+   return {status:r.status,...await r.json()}
+ }
+ const before=db.prepare('SELECT SUM(resume) AS total FROM rf_translation_clock').get().total
+ assert.equal((await ask({book:'unavailable'})).status,403)
+ assert.equal((await ask({question:'x'.repeat(421)})).status,400)
+ const first=await ask()
+ assert.match(first.answer,/aluguel/)
+ assert.equal((await ask()).saved,true);assert.equal(calls,1)
+ assert.equal((await ask({previous:'Outra pergunta'})).saved,false);assert.equal(calls,2)
+ const broken={run:async()=>{throw Error('unavailable')}}
+ assert.equal((await ask({term:'lease'},broken)).status,503)
+ assert.equal((await ask({term:'lease'})).saved,false)
+ db.exec('UPDATE rf_charles_day SET used=1950000')
+ assert.equal((await ask({term:'new'})).dailyLimit,true)
+ assert.equal((await ask()).saved,true)
+ assert.equal(calls,3)
+ assert.equal(db.prepare('SELECT SUM(resume) AS total FROM rf_translation_clock').get().total,before)
+ owner=oldOwner
+ console.log('Passed: Charles uses account-scoped passages, separate quota, cached answers, failure recovery and follow-ups')
 }
