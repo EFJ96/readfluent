@@ -4,6 +4,7 @@
   "compatibility_date": "2026-12-11",
   "workers_dev": false,
   "keep_vars": true,
+  "ai": { "binding": "AI" },
   "triggers": { "crons": ["* * * * *"] },
   "d1_databases": [
     {
