@@ -1375,3 +1375,23 @@ assert.equal((await reading.resolveGloss('bank',{en:'The bank near the river ban
  owner=oldOwner
  console.log('Passed: Charles uses account-scoped passages, separate quota, cached answers, failure recovery and follow-ups')
 }
+
+{
+ const scene={}
+ vm.createContext(scene)
+ vm.runInContext(piece('function perchPoint','function installCharlesPerch'),scene)
+ const mobile={width:360,height:700,w:68,h:86,top:12,bottom:148,pad:12}
+ const p=scene.perchPoint(mobile,null)
+ assert.equal(p.left,280);assert.equal(p.top+mobile.h,552)
+ const edge=scene.perchPoint(mobile,{x:-20,y:44})
+ assert.equal(edge.left,12);assert.equal(edge.top,p.top)
+ const desktop=scene.perchPoint({...mobile,width:1280,height:850,bottom:18},null)
+ assert.equal(desktop.left,1200);assert.equal(desktop.top,746)
+ const line=(top,bottom,playing=false)=>({getBoundingClientRect:()=>({top,bottom}),classList:{contains:()=>playing}})
+ const a=line(-300,0,true),b=line(70,170),c=line(220,440),d=line(450,650,true)
+ assert.equal(scene.nearestPassage([a,b,c],68,620),c)
+ assert.equal(scene.nearestPassage([a,b,c,d],68,620),d)
+ assert.equal(scene.nearestPassage([],68,620),undefined)
+ assert.ok(html.includes('Perguntar ao Charles')&&html.includes('charles-mini')&&html.includes('charles-perch'))
+ console.log('Passed: floating Charles respects viewport and player bounds, current passage, old shortcuts and speech priority')
+}
