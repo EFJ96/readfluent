@@ -994,6 +994,87 @@ assert.equal((await reading.resolveGloss('bank',{en:'The bank near the river ban
   assert.equal(now.books[0].cache['["pt","Blue moon."]'],'PT Blue moon.')
   assert.equal(JSON.stringify(mobile.state.books),originalBook)
   console.log('Passed: server translations included in archive for both layouts, original annotations and local edits retained')
+
+  // Read what was already completed, even if the reader uses another layout.
+  const otherMode=makeClient()
+  otherMode.state.segment='line'
+  otherMode.state.onlineTranslation=false
+  const allJobs=await listQ()
+  await otherMode.refreshQueue()
+  assert.equal(otherMode.pageRows(otherMode.state.books[0],2)[0].pt,'PT Blue moon.')
+  assert.equal((await listQ()).length,allJobs.length)
+  let extraReads=0
+  const savedRequest=otherMode.requestJSON
+  otherMode.requestJSON=async(path,opts)=>{
+     if(opts?.body&&JSON.parse(opts.body).op==='read')extraReads++
+     return savedRequest(path,opts)
+  }
+  await otherMode.refreshQueue()
+  assert.equal(extraReads,0)
+  const fromRow=allJobs.find(j=>j.book===example.id)
+  const full=(await putQ({op:'read',ids:[fromRow.ref]})).data.chunks[0]
+  const tail=(await putQ({op:'read',ids:[fromRow.ref],after:[2]})).data.chunks[0]
+  assert.equal(tail.start,2)
+  assert.deepEqual(tail.answers,full.answers.slice(2))
+  const downloadClient=makeClient()
+  let firstRequests=0
+  downloadClient.requestJSON=async(path,opts)=>{if(!opts)firstRequests++;return savedRequest(path,opts)}
+  const dlBook=downloadClient.state.books[0]
+  await Promise.all([downloadClient.loadSavedRows(dlBook,null,()=>true),downloadClient.loadSavedRows(dlBook,null,()=>true)])
+  assert.equal(firstRequests,1)
+  assert.equal(downloadClient.pageRows(dlBook,2)[0].pt,'PT Blue moon.')
+  assert.equal(JSON.stringify(downloadClient.state.books),originalBook)
+  console.log('Passed: coalesced reader hydration, previous layouts, deltas and immutable original')
+  {
+    // Use the application's snapshot code with the same structured clone boundary as IndexedDB.
+    const check=makeClient()
+    vm.runInContext(piece('let deviceToken=', 'async function readOfflineSnapshot'),check)
+    check.account=owner
+    check.MapType=vm.runInContext('Map',check)
+    const copyPosition={active:example.id,pages:{[example.id]:1,[other.id]:0}}
+    const snapshot={position:copyPosition,content:originalBook}
+    check.readDeviceChoice(null)
+    assert.equal(await check.storeOfflineSnapshot({revision:1},snapshot),true)
+    await check.loadSavedRows(check.state.books[0],allJobs,()=>true)
+    const download=check.devicePayload({hash:'hash',revision:2},snapshot,'offline-id')
+    assert.equal(download.rows[0][1].texts.get('Blue moon.').pt,'PT Blue moon.')
+    const clone=structuredClone(download)
+    // A VM context has a distinct Map constructor.
+    for(const [,v] of clone.rows)v.texts=new check.MapType(v.texts)
+    const replacement=structuredClone(example)
+    check.account='other'
+    check.readDeviceChoice(clone);check.attachDownloadedBook(replacement)
+    assert.equal(check.pageRows(replacement,2)[0].pt,undefined)
+    check.account=owner
+    check.readDeviceChoice(clone);check.attachDownloadedBook(replacement)
+    assert.equal(check.pageRows(replacement,2)[0].pt,'PT Blue moon.')
+    replacement.cache['["pt","Blue moon."]']='Edição manual'
+    assert.equal(check.pageRows(replacement,2)[0].pt,'Edição manual')
+    const fresh={...clone,rows:[]}
+    assert.equal(check.combineDeviceRows(fresh,clone).rows.length,1)
+    assert.equal(check.combineDeviceRows({...fresh,position:{pages:{}}},clone).rows.length,0)
+    assert.equal(check.combineDeviceRows({...fresh,token:'other'},clone).rows.length,0)
+    const values=new Map()
+    check.repository={transaction(storeName,mode){
+      assert.equal(storeName,'snapshots')
+      const tx={objectStore:()=>({
+        get(key){
+          const q={result:values.get(key)}
+          queueMicrotask(()=>{q.onsuccess();tx.oncomplete()})
+          return q
+        },
+        put(row){values.set(row.key,structuredClone(row))},delete(key){values.delete(key)}
+      })}
+      return tx
+    }}
+    assert.ok(await check.commitDeviceCopy(download,''))
+    assert.equal(await check.commitDeviceCopy({...download,metadata:{revision:1}},download.token),null)
+    assert.equal(values.get(owner).metadata.revision,2)
+    assert.equal(await check.commitDeviceCopy(null,download.token),true)
+    assert.equal(await check.commitDeviceCopy(download,download.token),null)
+    assert.equal(values.size,0)
+    console.log('Passed: opt-in offline books, account separation, incremental downloads, removal, no rollback or automatic re-enable')
+  }
   const num=calls.length;await tick();assert.equal(calls.length,num)
   assert.deepEqual(before,await call('/api/library'))
   owner='unrelated-user'
@@ -1085,6 +1166,75 @@ assert.equal((await reading.resolveGloss('bank',{en:'The bank near the river ban
   const first=await front(example.id)
   assert.equal(first.status,200)
   assert.equal((await first.json()).answer,'Translated Current.')
+
+  // A foreground request must survive a reload, a job for that same text, a
+  // layout switch and a depleted budget without invoking the provider again.
+  const requested=aiCalls.length
+  const again=await front(example.id)
+  assert.equal((await again.json()).answer,'Translated Current.')
+  assert.equal(aiCalls.length,requested)
+  const same=job('9',['Current.','Private text.'])
+  await add(same)
+  await withAI()
+  assert.equal((await results(same.ref)).due,-1)
+  assert.equal(aiCalls.length,requested)
+  assert.deepEqual((await results(same.ref)).answers,['Translated Current.','Translated Private text.'])
+  const once=(text,service=AI,book=example.id,who=owner)=>ctx.translatedOnce(table,service,who,book,'en','pt',text)
+  assert.equal(await once(' Current. ',null),'Translated Current.')
+  const n=aiCalls.length
+  await once('Current.',AI,other.id)
+  await once('Current.',AI,example.id,'another-account')
+  await once('Changed.')
+  assert.equal(aiCalls.length,n+3)
+  assert.equal(await ctx.translatedOnce(table,{run:async()=>({translated_text:'Cambiato'})},owner,example.id,'en','it','Changed.'),'Cambiato')
+  let unlock,started
+  const gate=new Promise(r=>{started=r})
+  const racer=once('In flight.',{run:async()=>{started();return new Promise(r=>{unlock=r})}})
+  await gate
+  await assert.rejects(once('In flight.'),error=>error.pending===true)
+  unlock({translated_text:'Em andamento.'})
+  assert.equal(await racer,'Em andamento.')
+  assert.equal(await once('In flight.'),'Em andamento.')
+  assert.equal(aiCalls.length,n+3)
+  await assert.rejects(once('Temporary failure.',{run:async()=>({translated_text:''})}))
+  assert.equal(await once('Temporary failure.'),'Translated Temporary failure.')
+  db.exec('UPDATE rf_translation_clock SET resume=250000 WHERE id>=100000')
+  assert.ok((await call(tq)).data.budgetUntil>Date.now())
+  const oldN=aiCalls.length
+  assert.equal((await front(example.id)).status,200)
+  assert.equal(aiCalls.length,oldN)
+  await assert.rejects(once('Not ready.'),err=>err.quota===true)
+  db.exec('UPDATE rf_translation_clock SET resume=0 WHERE id>=100000')
+  assert.equal(await once('Not ready.'),'Translated Not ready.')
+  assert.equal((await call(tq)).data.budgetUntil,0)
+  console.log('Passed: one durable Cloudflare translation across foreground and cron, races, quotas, account and language separation')
+
+  {
+   const text='A'.repeat(230)+'   '+'B'.repeat(275)+'   '+'C'.repeat(205)
+   const device=makeClient()
+   device.state.onlineTranslation=false;device.state.translationHosts={[example.id]:true}
+   const fromListening=async(source)=>device.hostFragment(device.state.books[0],source,'pt',()=>true)
+   device.requestJSON=async(path,args)=>{
+     const response=await ctx.api(new Request(origin+path,{method:'PUT',headers:{Origin:origin,'Content-Type':'application/json'},body:args.body}),{DB:table,AI,APP_ORIGIN:origin},owner)
+     assert.equal(response.status,200)
+     return {data:await response.json()}
+   }
+   const old=aiCalls.length
+   const heard=await fromListening(text)
+   const spent=aiCalls.length
+   assert.ok(spent>old+1)
+   const longTask=job('b',[text])
+   await add(longTask);await withAI()
+   assert.equal((await results(longTask.ref)).answers[0],heard)
+   assert.equal(aiCalls.length,spent)
+   await writePolicy({onlineTranslation:false,translationHosts:{[example.id]:true},segment:'line'})
+   device.state.segment='line'
+   assert.equal(await fromListening(text),heard)
+   assert.equal(aiCalls.length,spent)
+   await writePolicy({onlineTranslation:false,translationHosts:{[example.id]:true}})
+   console.log('Passed: actual client and worker share the same fragments across long passages, whitespace and layout switches')
+  }
+
   await writePolicy({onlineTranslation:false})
   assert.equal((await front(example.id)).status,409)
   assert.equal(calls.length,priorN)
