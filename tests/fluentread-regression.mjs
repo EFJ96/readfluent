@@ -1381,6 +1381,13 @@ assert.equal((await reading.resolveGloss('bank',{en:'The bank near the river ban
  vm.createContext(scene)
  vm.runInContext(piece('function perchPoint','function installCharlesPerch'),scene)
  const mobile={width:360,height:700,w:68,h:86,top:12,bottom:148,pad:12}
+ const root={clientWidth:1007,clientHeight:720}
+ for(const viewport of [null,{width:320,height:420,offsetLeft:105,offsetTop:20}]){
+  const v=scene.perchViewport(root,viewport)
+  const right=viewport?425:1007
+  const restored=scene.perchPoint({...mobile,...v,top:14,w:78,pad:18},{x:2,y:1})
+  assert.equal(v.left+restored.left+78,right-18)
+ }
  const p=scene.perchPoint(mobile,null)
  assert.equal(p.left,280);assert.equal(p.top+mobile.h,552)
  const edge=scene.perchPoint(mobile,{x:-20,y:44})
